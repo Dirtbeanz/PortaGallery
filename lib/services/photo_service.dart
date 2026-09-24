@@ -159,7 +159,17 @@ class PhotoService {
           data[start + 3] == 0x66)) {
         return null;
       }
-      final tiff = start + 6;
+      return _parseTiffDate(data, start + 6);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Parses `DateTimeOriginal` (0x9003), `DateTimeDigitized` (0x9004), then
+  /// the file `DateTime` (0x0132) from a TIFF/EXIF block at [tiff].
+  static DateTime? _parseTiffDate(List<int> data, int tiff) {
+    try {
+      if (tiff + 8 > data.length) return null;
       final little = data[tiff] == 0x49;
       if (u16(data, tiff + 2, little) != 0x002A) return null;
       final ifd0 = tiff + u32(data, tiff + 4, little);
@@ -219,6 +229,229 @@ class PhotoService {
       }
     } catch (_) {}
     return null;
+  }
+
+  static int _u32be(List<int> b, int p) =>
+      ((b[p] << 24) | (b[p + 1] << 16) | (b[p + 2] << 8) | b[p + 3]) &
+      0xFFFFFFFF;
+
+  static int? _readSizedInt(List<int> b, int p, int size) {
+    if (size == 0) return 0;
+    if (p + size > b.length) return null;
+    var value = 0;
+    for (var i = 0; i < size; i++) {
+      value = (value << 8) | b[p + i];
+    }
+    return value;
+  }
+
+  static ({String type, int start, int end})? _nextBox(
+      List<int> b, int off, int limit) {
+    if (off + 8 > limit) return null;
+    var size = _u32be(b, off);
+    final type = String.fromCharCodes(b.sublist(off + 4, off + 8));
+    var contentStart = off + 8;
+    if (size == 1) {
+      if (off + 16 > limit) return null;
+      final hi = _u32be(b, off + 8);
+      final lo = _u32be(b, off + 12);
+      size = (hi << 32) | lo;
+      contentStart = off + 16;
+    } else if (size == 0) {
+      size = limit - off;
+    }
+    if (size < 8 || off + size > limit) return null;
+    return (type: type, start: contentStart, end: off + size);
+  }
+
+  static ({int start, int end})? _findBox(
+      List<int> b, int start, int end, String type) {
+    var off = start;
+    while (off < end) {
+      final box = _nextBox(b, off, end);
+      if (box == null) return null;
+      if (box.type == type) return (start: box.start, end: box.end);
+      off = box.end;
+    }
+    return null;
+  }
+
+  static bool _isHeicMagic(List<int> b) {
+    if (b.length < 12) return false;
+    if (String.fromCharCodes(b.sublist(4, 8)) != 'ftyp') return false;
+    final major = String.fromCharCodes(b.sublist(8, 12));
+    return major == 'heic' ||
+        major == 'heix' ||
+        major == 'mif1' ||
+        major == 'msf1' ||
+        major == 'heif' ||
+        major == 'hevc' ||
+        major == 'hevx';
+  }
+
+  /// Reads the EXIF date from a HEIC/HEIF file by locating the `Exif` item
+  /// through the `meta`/`iinf`/`iloc` boxes. Returns null for other formats
+  /// or when no Exif item is present.
+  static Future<DateTime?> readHeicDateQuick(String path) async {
+    RandomAccessFile? raf;
+    try {
+      final file = File(path);
+      final fileLength = await file.length();
+      raf = await file.open();
+      final prefix = await raf.read(1024 * 1024);
+      if (!_isHeicMagic(prefix)) return null;
+
+      final meta = _findBox(prefix, 0, prefix.length, 'meta');
+      if (meta == null) return null;
+      final metaStart = meta.start + 4; // skip version + flags
+      final iinf = _findBox(prefix, metaStart, meta.end, 'iinf');
+      final iloc = _findBox(prefix, metaStart, meta.end, 'iloc');
+      if (iinf == null || iloc == null) return null;
+
+      final itemId = _heicExifItemId(prefix, iinf.start, iinf.end);
+      if (itemId == null) return null;
+      final extent = _heicItemExtent(prefix, iloc.start, iloc.end, itemId);
+      if (extent == null) return null;
+
+      final offset = extent.$1;
+      final length = extent.$2;
+      if (offset < 0 || length <= 0 || offset + length > fileLength) return null;
+
+      List<int> payload;
+      if (offset + length <= prefix.length) {
+        payload = prefix.sublist(offset, offset + length);
+      } else {
+        await raf.setPosition(offset);
+        final readLength = length > 262144 ? 262144 : length;
+        payload = await raf.read(readLength);
+      }
+
+      // The payload starts with a 4-byte offset to the TIFF header; search a
+      // small window in case of padding.
+      var tiff = -1;
+      final searchEnd = payload.length < 64 ? payload.length : 64;
+      for (var i = 0; i + 4 <= payload.length && i < searchEnd; i++) {
+        if ((payload[i] == 0x49 &&
+                payload[i + 1] == 0x49 &&
+                payload[i + 2] == 0x2A &&
+                payload[i + 3] == 0x00) ||
+            (payload[i] == 0x4D &&
+                payload[i + 1] == 0x4D &&
+                payload[i + 2] == 0x00 &&
+                payload[i + 3] == 0x2A)) {
+          tiff = i;
+          break;
+        }
+      }
+      if (tiff < 0) return null;
+      return _parseTiffDate(payload, tiff);
+    } catch (_) {
+      return null;
+    } finally {
+      try {
+        await raf?.close();
+      } catch (_) {}
+    }
+  }
+
+  static int? _heicExifItemId(List<int> b, int iinfStart, int iinfEnd) {
+    try {
+      if (iinfStart + 4 > iinfEnd) return null;
+      final version = b[iinfStart];
+      var p = iinfStart + 4;
+      int count;
+      if (version == 0) {
+        if (p + 2 > iinfEnd) return null;
+        count = (b[p] << 8) | b[p + 1];
+        p += 2;
+      } else {
+        if (p + 4 > iinfEnd) return null;
+        count = _u32be(b, p);
+        p += 4;
+      }
+      for (var i = 0; i < count && p < iinfEnd; i++) {
+        final box = _nextBox(b, p, iinfEnd);
+        if (box == null) return null;
+        if (box.type == 'infe' && box.start + 12 <= box.end) {
+          final infeVersion = b[box.start];
+          if (infeVersion >= 2) {
+            final itemId = (b[box.start + 4] << 8) | b[box.start + 5];
+            final itemType =
+                String.fromCharCodes(b.sublist(box.start + 8, box.start + 12));
+            if (itemType == 'Exif') return itemId;
+          }
+        }
+        p = box.end;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  static (int, int)? _heicItemExtent(
+      List<int> b, int ilocStart, int ilocEnd, int itemId) {
+    try {
+      if (ilocStart + 8 > ilocEnd) return null;
+      final version = b[ilocStart];
+      var p = ilocStart + 4;
+      final sizes = b[p];
+      final sizes2 = b[p + 1];
+      p += 2;
+      final offsetSize = sizes >> 4;
+      final lengthSize = sizes & 0x0F;
+      final baseOffsetSize = sizes2 >> 4;
+      final indexSize = version >= 1 ? (sizes2 & 0x0F) : 0;
+
+      int itemCount;
+      if (version < 2) {
+        if (p + 2 > ilocEnd) return null;
+        itemCount = (b[p] << 8) | b[p + 1];
+        p += 2;
+      } else {
+        if (p + 4 > ilocEnd) return null;
+        itemCount = _u32be(b, p);
+        p += 4;
+      }
+
+      for (var i = 0; i < itemCount && p < ilocEnd; i++) {
+        int id;
+        if (version < 2) {
+          if (p + 2 > ilocEnd) return null;
+          id = (b[p] << 8) | b[p + 1];
+          p += 2;
+        } else {
+          if (p + 4 > ilocEnd) return null;
+          id = _u32be(b, p);
+          p += 4;
+        }
+        if (version >= 1) p += 2; // construction method + reserved
+        if (p + 2 > ilocEnd) return null;
+        p += 2; // data reference index
+        final baseOffset = _readSizedInt(b, p, baseOffsetSize);
+        p += baseOffsetSize;
+        if (baseOffset == null || p + 2 > ilocEnd) return null;
+        final extentCount = (b[p] << 8) | b[p + 1];
+        p += 2;
+        for (var e = 0; e < extentCount && p < ilocEnd; e++) {
+          if (version >= 1 && indexSize > 0) p += indexSize;
+          final extentOffset = _readSizedInt(b, p, offsetSize);
+          p += offsetSize;
+          final extentLength = _readSizedInt(b, p, lengthSize);
+          p += lengthSize;
+          if (extentOffset == null || extentLength == null) return null;
+          if (id == itemId) {
+            return (baseOffset + extentOffset, extentLength);
+          }
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Reads a capture date from any supported file: JPEG EXIF or HEIC/HEIF.
+  static Future<DateTime?> readDateQuick(String path) async {
+    final exif = await readExifDateQuick(path);
+    if (exif != null) return exif;
+    return readHeicDateQuick(path);
   }
 
   /// Lightweight GPS reader — reads only the first 128KB for the EXIF APP1
@@ -384,7 +617,7 @@ class PhotoService {
     try {
       stamp = isVideoPath(sourcePath)
           ? await readVideoDateQuick(sourcePath)
-          : await readExifDateQuick(sourcePath);
+          : await readDateQuick(sourcePath);
     } catch (_) {}
     if (stamp == null) {
       try {
@@ -727,6 +960,9 @@ class PhotoService {
             width = dims.$1;
             height = dims.$2;
           }
+        }
+        if (date == null && _isHeicMagic(header)) {
+          date = await readHeicDateQuick(path);
         }
       } catch (_) {}
       out.add((path, date, width, height));

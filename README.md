@@ -373,11 +373,11 @@ getting into.
 
 ### Metadata and dates
 
-- **Date taken is parsed for JPEG only.** The exporter reads
+- **Date taken is parsed for JPEG and HEIC/HEIF.** Both prefer
   `DateTimeOriginal` (falling back to `DateTimeDigitized`, then the file
-  `DateTime`). HEIC/HEIF, most RAW formats, and videos are not parsed for
-  dates, so they fall back to the file's modified date. Imports stamp that
-  modified date with the source's EXIF/MP4 creation date when available.
+  `DateTime`). Videos use the MP4/MOV creation time. Most RAW formats are not
+  parsed for dates, so they fall back to the file's modified date. Imports
+  stamp that modified date with the source's capture date when available.
 - **A photo with no usable date groups by its modified date**, which may be
   the date it was copied rather than the date it was taken.
 - **Time zone handling is naive** — dates are treated as local times; cameras
@@ -391,8 +391,9 @@ getting into.
   show a black frame while audio plays. Use *Open with system player*.
 - **Android video thumbnails may ignore rotation metadata**, so portrait video
   previews can appear sideways. Videos still play correctly.
-- **HEIC on Linux needs `libheif`**; RAW previews need ImageMagick. Without
-  them, unsupported files show placeholders.
+- **HEIC on Linux needs `libheif`** (for thumbnails and full-size previews);
+  RAW previews need ImageMagick. Without them, unsupported files show
+  placeholders. On Android, HEIC renders at full quality in the viewer.
 - **No video trimming/editing** and **no photo editing beyond rotate** — there
   is no cropping, filters, or adjustments.
 

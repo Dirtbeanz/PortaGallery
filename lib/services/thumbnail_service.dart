@@ -313,6 +313,58 @@ class ThumbnailService {
     return false;
   }
 
+  static const int previewSize = 1600;
+
+  /// Larger on-demand preview for formats Flutter cannot decode (HEIC/RAW).
+  static Future<String> previewPath(PhotoItem photo) async {
+    final dir = await cacheDir();
+    final previews = Directory(p.join(dir.path, 'previews'));
+    if (!await previews.exists()) await previews.create(recursive: true);
+    return p.join(previews.path, '${key(photo)}_$previewSize.jpg');
+  }
+
+  static Future<bool> generatePreview(PhotoItem photo) async {
+    if (kIsWeb || Platform.isAndroid) return false;
+    final target = await previewPath(photo);
+    if (await File(target).exists()) return true;
+    final source = photo.path;
+    for (final exe in ['magick', 'convert', 'heif-convert']) {
+      final intermediate = File('$target.$exe.png');
+      try {
+        if (exe == 'heif-convert') {
+          if (await _runCommand(exe, [source, target]) &&
+              await File(target).exists() &&
+              await File(target).length() > 0) {
+            return true;
+          }
+          continue;
+        }
+        final args = [
+          '-limit', 'thread', '1',
+          '-limit', 'memory', '256MiB',
+          '-limit', 'map', '512MiB',
+          '$source[0]',
+          '-auto-orient',
+          '-resize', '${previewSize}x$previewSize>',
+          '-quality', '82',
+          intermediate.path,
+        ];
+        if (await _runCommand(exe, args) &&
+            await File(intermediate.path).exists() &&
+            await File(intermediate.path).length() > 0) {
+          await intermediate.rename(target);
+          return true;
+        }
+      } catch (_) {
+      } finally {
+        try {
+          if (await intermediate.exists()) await intermediate.delete();
+        } catch (_) {}
+      }
+    }
+    return false;
+  }
+
   static Future<bool> _videoFrame(PhotoItem photo, String target) async {
     if (!kIsWeb && Platform.isAndroid) {
       final data = await VideoThumbnail.thumbnailData(

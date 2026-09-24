@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
@@ -15,6 +16,7 @@ import '../models/photo_metadata.dart';
 import '../providers/gallery_provider.dart';
 import '../services/metadata_service.dart';
 import '../services/photo_service.dart';
+import '../services/thumbnail_service.dart';
 import '../widgets/notes_editor.dart';
 import '../widgets/video_player_view.dart';
 
@@ -42,6 +44,9 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
   PhotoItem get _current => _photos[_index];
 
   Timer? _preloadTimer;
+  final Map<String, String> _previews = {};
+  final Set<String> _previewPending = {};
+  final Set<String> _decodeFailed = {};
 
   @override
   void initState() {
@@ -84,19 +89,45 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
     final screenW = MediaQuery.of(context).size.width;
     final targetW = (screenW * dpr * 2).round().clamp(800, 2560);
 
-    // HEIC/RAW can't be decoded by Flutter's codec; show the cached JPEG
-    // preview instead.
-    if (PhotoService.isRawPath(photo.path) || _isHeic(photo.path)) {
+    final isHeic = _isHeic(photo.path);
+    final isRaw = PhotoService.isRawPath(photo.path);
+    // Android can decode HEIC through the platform codec; Linux cannot.
+    final androidHeic = isHeic && Platform.isAndroid;
+
+    if (isRaw || (isHeic && !androidHeic) || _decodeFailed.contains(photo.path)) {
+      // Use a large generated preview when available; otherwise show the
+      // cached thumbnail until it is ready, so the view is never blank.
+      final preview = _previews[photo.path];
+      if (preview != null) {
+        return ResizeImage(FileImage(File(preview)),
+            width: targetW, allowUpscaling: false);
+      }
+      if (!Platform.isAndroid) _ensurePreview(photo);
       final provider = context.read<GalleryProvider>();
       final thumb = provider.thumbPathOrNull(photo);
-      if (thumb != null) {
-        return FileImage(File(thumb));
-      }
+      if (thumb != null) return FileImage(File(thumb));
       provider.requestThumbnails([photo]);
+      return FileImage(File(photo.path));
     }
 
     return ResizeImage(FileImage(File(photo.path)),
         width: targetW, allowUpscaling: false);
+  }
+
+  Future<void> _ensurePreview(PhotoItem photo) async {
+    if (_previewPending.contains(photo.path)) return;
+    if (kIsWeb || Platform.isAndroid) return;
+    _previewPending.add(photo.path);
+    final ok = await ThumbnailService.generatePreview(photo);
+    if (!mounted) {
+      _previewPending.remove(photo.path);
+      return;
+    }
+    _previewPending.remove(photo.path);
+    if (!ok) return;
+    final path = await ThumbnailService.previewPath(photo);
+    if (!mounted) return;
+    setState(() => _previews[photo.path] = path);
   }
 
   bool _isHeic(String path) {
@@ -215,6 +246,15 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
                   errorBuilder: (context, error, stack) {
                     if (PhotoService.isRawPath(photo.path) ||
                         _isHeic(photo.path)) {
+                      // Remember the failure so the next build uses the
+                      // thumbnail / generated preview instead of retrying the
+                      // undecodable original.
+                      if (!_decodeFailed.contains(photo.path)) {
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (!mounted) return;
+                          if (_decodeFailed.add(photo.path)) setState(() {});
+                        });
+                      }
                       context.read<GalleryProvider>().requestThumbnails([photo]);
                       return const Center(
                         child: Column(
