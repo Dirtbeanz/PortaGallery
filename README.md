@@ -48,6 +48,7 @@ anything to internal storage.
 - [Project structure](#project-structure)
 - [Configuration](#configuration)
 - [Troubleshooting](#troubleshooting)
+- [Known issues and limitations](#known-issues-and-limitations)
 - [Roadmap ideas](#roadmap-ideas)
 - [Contributing](#contributing)
 - [License](#license)
@@ -364,6 +365,64 @@ drive and tap the banner to rescan.
 Report it with a diagnostic log: Settings → *Diagnostic log location* →
 *Copy to Downloads*, then open an issue.
 
+## Known issues and limitations
+
+This project is under active development. Here is an honest list of what does
+not work well yet or is not implemented at all, so you know what you are
+getting into.
+
+### Metadata and dates
+
+- **Date taken is parsed for JPEG only.** The exporter reads
+  `DateTimeOriginal` (falling back to `DateTimeDigitized`, then the file
+  `DateTime`). HEIC/HEIF, most RAW formats, and videos are not parsed for
+  dates, so they fall back to the file's modified date. Imports stamp that
+  modified date with the source's EXIF/MP4 creation date when available.
+- **A photo with no usable date groups by its modified date**, which may be
+  the date it was copied rather than the date it was taken.
+- **Time zone handling is naive** — dates are treated as local times; cameras
+  that record UTC in EXIF may appear shifted.
+- **GPS is read from JPEG EXIF only.** HEIC and videos do not appear on the
+  map. The map needs an internet connection; there are no offline tiles.
+
+### Media playback
+
+- **Linux uses software video decoding.** Dense HEVC (H.265) clips can lag or
+  show a black frame while audio plays. Use *Open with system player*.
+- **Android video thumbnails may ignore rotation metadata**, so portrait video
+  previews can appear sideways. Videos still play correctly.
+- **HEIC on Linux needs `libheif`**; RAW previews need ImageMagick. Without
+  them, unsupported files show placeholders.
+- **No video trimming/editing** and **no photo editing beyond rotate** — there
+  is no cropping, filters, or adjustments.
+
+### Library management
+
+- **Favorites, albums, tags, ratings overrides, and the trash are stored on
+  the device**, not on the drive, so they do not travel between devices yet
+  (the top [roadmap](#roadmap-ideas) item).
+- **Trash is a `.trash` folder inside the library.** Files deleted outside the
+  app leave stale database rows until the next rescan. Emptying the trash is
+  permanent.
+- **Duplicate detection compares file size and the first/last 64KB.** It is
+  fast but not a full-file hash; extremely rare same-size, same-ends files
+  could be grouped incorrectly.
+- **One library at a time** — there is no multi-drive switcher.
+- **Import copies files**; it does not move or verify checksums.
+- **No automatic phone backup**, no cloud sync, no face or object recognition,
+  no slideshow, no encrypted folders.
+
+### Platforms
+
+- **Android needs "All files access"** for USB drives; without it only internal
+  storage is readable.
+- **Android USB drives can briefly stop responding under heavy load.** The app
+  now retries instead of treating it as disconnected, but sustained I/O with a
+  large library on a slow HDD remains the weakest case.
+- **Large first-time indexing on a hard drive takes a while** — thumbnails and
+  header indexing are I/O bound.
+- **Linux/Android only.** There are no iOS, Windows, or macOS builds.
+
 ## Roadmap ideas
 
 - **Library data on the drive** — store the database (favorites, albums, tags,
@@ -384,12 +443,18 @@ Report it with a diagnostic log: Settings → *Diagnostic log location* →
 ## Contributing
 
 Contributions are very welcome — this project is better with more hands on it.
+It is early-stage software: expect rough edges, and see
+[Known issues and limitations](#known-issues-and-limitations) for an honest
+picture of what still needs work.
 
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) for setup, test, and pull request
+  guidelines.
 - Found a bug? [Open an issue](https://github.com/Dirtbeanz/PortaGallery/issues)
   with your OS, app version (Settings → Version), and steps to reproduce.
   Attach a diagnostic log when relevant.
 - Have an idea? Open an issue to discuss before a large pull request.
-- Code: run `flutter analyze` and `flutter test` before submitting.
+- Code changes run `flutter analyze` and `flutter test` in CI on every pull
+  request.
 
 ## License
 

@@ -152,27 +152,73 @@ class PhotoService {
 
   static DateTime? _parseExifDate(List<int> data, int start, int length) {
     try {
-      // Look for "DateTimeOriginal" (tag 0x9003) or "DateTime" (tag 0x0132)
-      // in the EXIF IFD. We do a byte scan for the ASCII date pattern
-      // "YYYY:MM:DD HH:MM:SS" which is always present in these tags.
-      final end = start + length;
-      for (var i = start; i < end - 19; i++) {
-        // Check for "20" prefix (years 2000-2099) followed by ":MM:DD"
-        if (data[i] == 0x32 && data[i + 1] == 0x30 && // "20"
-            data[i + 4] == 0x3A && data[i + 7] == 0x3A && // "::"
-            data[i + 10] == 0x20 && data[i + 13] == 0x3A && data[i + 16] == 0x3A) {
-          final str = String.fromCharCodes(data.sublist(i, i + 19));
-          final datePart = str.substring(0, 10).replaceAll(':', '-');
-          final result = DateTime.tryParse('$datePart${str.substring(10)}');
-          if (result != null && result.year > 1990 && result.year < 2100) {
-            return result;
+      if (length < 14 || start + 14 > data.length) return null;
+      if (!(data[start] == 0x45 &&
+          data[start + 1] == 0x78 &&
+          data[start + 2] == 0x69 &&
+          data[start + 3] == 0x66)) {
+        return null;
+      }
+      final tiff = start + 6;
+      final little = data[tiff] == 0x49;
+      if (u16(data, tiff + 2, little) != 0x002A) return null;
+      final ifd0 = tiff + u32(data, tiff + 4, little);
+      if (ifd0 + 2 > data.length) return null;
+      final count0 = u16(data, ifd0, little);
+      var entry = ifd0 + 2;
+      DateTime? modification;
+      int? exifIfdOffset;
+      for (var i = 0; i < count0 && entry + 12 <= data.length; i++) {
+        final tag = u16(data, entry, little);
+        if (tag == 0x0132) {
+          modification ??= _exifDateValue(data, tiff, entry, little);
+        } else if (tag == 0x8769) {
+          exifIfdOffset = u32(data, entry + 8, little);
+        }
+        entry += 12;
+      }
+      if (exifIfdOffset != null) {
+        final exifIfd = tiff + exifIfdOffset;
+        if (exifIfd + 2 <= data.length) {
+          final countE = u16(data, exifIfd, little);
+          var e = exifIfd + 2;
+          DateTime? original;
+          DateTime? digitized;
+          for (var i = 0; i < countE && e + 12 <= data.length; i++) {
+            final tag = u16(data, e, little);
+            if (tag == 0x9003) {
+              original ??= _exifDateValue(data, tiff, e, little);
+            } else if (tag == 0x9004) {
+              digitized ??= _exifDateValue(data, tiff, e, little);
+            }
+            e += 12;
           }
+          if (original != null) return original;
+          if (digitized != null) return digitized;
         }
       }
-      return null;
+      return modification;
     } catch (_) {
       return null;
     }
+  }
+
+  static DateTime? _exifDateValue(
+      List<int> b, int tiff, int entry, bool little) {
+    try {
+      final type = u16(b, entry + 2, little);
+      final count = u32(b, entry + 4, little);
+      if (type != 2 || count < 19 || count > 128) return null;
+      final offset = count > 4 ? tiff + u32(b, entry + 8, little) : entry + 8;
+      if (offset < 0 || offset + 19 > b.length) return null;
+      final str = String.fromCharCodes(b.sublist(offset, offset + 19));
+      final datePart = str.substring(0, 10).replaceAll(':', '-');
+      final result = DateTime.tryParse('$datePart${str.substring(10)}');
+      if (result != null && result.year > 1900 && result.year < 2100) {
+        return result;
+      }
+    } catch (_) {}
+    return null;
   }
 
   /// Lightweight GPS reader — reads only the first 128KB for the EXIF APP1

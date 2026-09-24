@@ -27,7 +27,7 @@ class DatabaseService {
     _db = await databaseFactory.openDatabase(
       path,
       options: OpenDatabaseOptions(
-        version: 8,
+        version: 9,
         onCreate: (db, version) async {
           await db.execute('''
             CREATE TABLE favorites (
@@ -65,7 +65,8 @@ class DatabaseService {
               is_video INTEGER NOT NULL,
               aspect_ratio REAL NOT NULL DEFAULT 1.0,
               date_taken INTEGER,
-              ratio_version INTEGER NOT NULL DEFAULT 0
+              ratio_version INTEGER NOT NULL DEFAULT 0,
+              date_version INTEGER NOT NULL DEFAULT 0
             )
           ''');
           await db.execute('''
@@ -157,6 +158,10 @@ class DatabaseService {
           if (oldVersion < 8) {
             await db.execute(
                 'ALTER TABLE photo_cache ADD COLUMN ratio_version INTEGER NOT NULL DEFAULT 0');
+          }
+          if (oldVersion < 9) {
+            await db.execute(
+                'ALTER TABLE photo_cache ADD COLUMN date_version INTEGER NOT NULL DEFAULT 0');
           }
         },
       ),
@@ -390,6 +395,7 @@ class DatabaseService {
           'aspect_ratio': photo.aspectRatio,
           'date_taken': photo.dateTaken?.millisecondsSinceEpoch,
           'ratio_version': 2,
+          'date_version': 2,
         });
       }
       await batch.commit(noResult: true);
@@ -409,7 +415,10 @@ class DatabaseService {
           ? ratioRaw.toDouble()
           : 1.0;
       final dateRaw = r['date_taken'];
-      final dateTaken = dateRaw is int && dateRaw > 0
+      final dateVersionRaw = r['date_version'];
+      final dateVersion =
+          dateVersionRaw is int ? dateVersionRaw : 0;
+      final dateTaken = dateVersion >= 2 && dateRaw is int && dateRaw > 0
           ? DateTime.fromMillisecondsSinceEpoch(dateRaw)
           : null;
       return PhotoItem(
