@@ -88,14 +88,19 @@ class GalleryProvider extends ChangeNotifier {
   bool _visiblePhotosDirty = true;
 
   bool get showHiddenFolders => _config.showHiddenFolders;
+
+  /// Cached drive-presence state. Updated by the drive watcher and rescans
+  /// instead of doing a synchronous filesystem check on every rebuild —
+  /// Android USB volumes can transiently fail under heavy I/O.
+  bool _drivePresent = true;
   bool get isDriveMissing =>
       isConfigured &&
       libraryPath != null &&
       libraryPath!.isNotEmpty &&
-      !Directory(libraryPath!).existsSync();
+      !_drivePresent;
 
   Timer? _driveWatcher;
-  bool _lastDrivePresent = true;
+  int _driveMisses = 0;
 
   SortMode sortMode = SortMode();
 
@@ -163,12 +168,26 @@ class GalleryProvider extends ChangeNotifier {
     _driveWatcher = Timer.periodic(const Duration(seconds: 4), (_) async {
       final path = libraryPath;
       if (path == null || path.isEmpty) return;
-      final present = Directory(path).existsSync();
-      if (present != _lastDrivePresent) {
-        _lastDrivePresent = present;
-        if (present) {
+      bool present;
+      try {
+        present = await Directory(path).exists();
+      } catch (_) {
+        // A transient access failure is not proof the drive is gone.
+        present = _drivePresent;
+      }
+      if (present) {
+        _driveMisses = 0;
+        if (!_drivePresent) {
+          _drivePresent = true;
+          notifyListeners();
           await rescan();
-        } else {
+        }
+      } else {
+        _driveMisses++;
+        // Only report the drive as missing after several consecutive misses
+        // so brief USB/FUSE hiccups do not flip the UI into a lost state.
+        if (_drivePresent && _driveMisses >= 3) {
+          _drivePresent = false;
           notifyListeners();
         }
       }
@@ -231,12 +250,20 @@ class GalleryProvider extends ChangeNotifier {
 
       // Drive not mounted: keep previous listing so the UI stays usable and
       // show a "waiting for drive" state instead of wiping the library.
-      if (!Directory(path).existsSync()) {
-        _lastDrivePresent = false;
+      bool driveExists;
+      try {
+        driveExists = await Directory(path).exists();
+      } catch (_) {
+        driveExists = _drivePresent;
+      }
+      if (!driveExists) {
+        _drivePresent = false;
+        _driveMisses = 3;
         isConfigured = _config.hasLibrary;
         return;
       }
-      _lastDrivePresent = true;
+      _drivePresent = true;
+      _driveMisses = 0;
       final scanned = await compute(
           _scanPhotos, (path: path, showHidden: showHidden));
       if (!_isCurrent(generation)) return;
@@ -315,6 +342,16 @@ class GalleryProvider extends ChangeNotifier {
       const chunkSize = 500;
       for (var i = 0; i < candidates.length; i += chunkSize) {
         if (!_isCurrent(generation)) return;
+        // Let visible previews finish first — header indexing is background
+        // work and competing with thumbnails thrashes slow USB drives.
+        var waited = Duration.zero;
+        while (_isCurrent(generation) &&
+            (_thumbing || _thumbPending.isNotEmpty) &&
+            waited < const Duration(seconds: 5)) {
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+          waited += const Duration(milliseconds: 250);
+        }
+        if (!_isCurrent(generation)) return;
         final chunk = candidates.sublist(
             i,
             i + chunkSize > candidates.length
@@ -361,7 +398,8 @@ class GalleryProvider extends ChangeNotifier {
   }
 
   static Future<(Map<String, String>, Map<String, double>)> _readCachedThumbnails(
-      ({String directory, List<({String path, String key})> entries}) request) async {
+      ({String directory, List<({String path, String key, double? trustedRatio})> entries})
+          request) async {
     final paths = <String, String>{};
     final ratios = <String, double>{};
     const batchSize = 24;
@@ -373,36 +411,44 @@ class GalleryProvider extends ChangeNotifier {
         final candidate = p.join(request.directory, '${entry.key}.jpg');
         try {
           final stat = await File(candidate).stat();
-          if (stat.type == FileSystemEntityType.file && stat.size > 0) {
-            final dims = PhotoService.readDimensions(candidate);
-            if (dims != null && dims.$1 > 0 && dims.$2 > 0) {
-              final thumbRatio = dims.$1 / dims.$2;
-              // Older builds produced cropped, rotated, or squished
-              // thumbnails. Compare each cached thumbnail against the
-              // original's orientation-aware dimensions and regenerate any
-              // that do not match its aspect ratio.
-              final original = PhotoService.readDimensions(entry.path);
-              if (original != null && original.$1 > 0 && original.$2 > 0) {
-                final originalRatio = original.$1 / original.$2;
-                final relative =
-                    (thumbRatio - originalRatio).abs() / originalRatio;
-                if (relative > 0.05) return;
-              }
-              // Rotations of 180°/flips keep the same aspect ratio, so they
-              // cannot be detected from dimensions. Regenerate cached
-              // thumbnails whose original carries one of those orientations.
-              final orientation =
-                  await PhotoService.readExifOrientation(entry.path);
-              if (orientation == 2 ||
-                  orientation == 3 ||
-                  orientation == 4 ||
-                  orientation == 5 ||
-                  orientation == 7) {
-                return;
-              }
-              paths[entry.path] = candidate;
-              ratios[entry.path] = thumbRatio;
+          if (stat.type != FileSystemEntityType.file || stat.size == 0) return;
+          // When the database already holds a verified aspect ratio for this
+          // file, trust it and skip reading headers — this removes two file
+          // reads per cached preview on startup (important on Android USB).
+          final trusted = entry.trustedRatio;
+          if (trusted != null) {
+            paths[entry.path] = candidate;
+            ratios[entry.path] = trusted;
+            return;
+          }
+          final dims = PhotoService.readDimensions(candidate);
+          if (dims != null && dims.$1 > 0 && dims.$2 > 0) {
+            final thumbRatio = dims.$1 / dims.$2;
+            // Older builds produced cropped, rotated, or squished
+            // thumbnails. Compare each cached thumbnail against the
+            // original's orientation-aware dimensions and regenerate any
+            // that do not match its aspect ratio.
+            final original = PhotoService.readDimensions(entry.path);
+            if (original != null && original.$1 > 0 && original.$2 > 0) {
+              final originalRatio = original.$1 / original.$2;
+              final relative =
+                  (thumbRatio - originalRatio).abs() / originalRatio;
+              if (relative > 0.05) return;
             }
+            // Rotations of 180°/flips keep the same aspect ratio, so they
+            // cannot be detected from dimensions. Regenerate cached
+            // thumbnails whose original carries one of those orientations.
+            final orientation =
+                await PhotoService.readExifOrientation(entry.path);
+            if (orientation == 2 ||
+                orientation == 3 ||
+                orientation == 4 ||
+                orientation == 5 ||
+                orientation == 7) {
+              return;
+            }
+            paths[entry.path] = candidate;
+            ratios[entry.path] = thumbRatio;
           }
         } catch (_) {}
       }));
@@ -416,7 +462,11 @@ class GalleryProvider extends ChangeNotifier {
     if (!_isCurrent(generation)) return;
     final entries = [
       for (final photo in snapshot)
-        (path: photo.path, key: ThumbnailService.key(photo)),
+        (
+          path: photo.path,
+          key: ThumbnailService.key(photo),
+          trustedRatio: photo.aspectRatio != 1.0 ? photo.aspectRatio : null,
+        ),
     ];
     final (paths, ratios) = await compute(
         _readCachedThumbnails, (directory: dir.path, entries: entries));
@@ -464,6 +514,7 @@ class GalleryProvider extends ChangeNotifier {
     if (_thumbing || _disposed) return;
     _thumbing = true;
     var changed = 0;
+    var lastNotify = DateTime.now();
     try {
       while (!_disposed && _thumbPending.isNotEmpty) {
         final generation = _generation;
@@ -510,9 +561,14 @@ class GalleryProvider extends ChangeNotifier {
             changed++;
           }
         }));
-        // Batch notifications to avoid re-laying out the grid on every thumbnail.
-        if (changed >= 12) {
+        // Notify in batches, but also on a timer: on slow drives fewer than 12
+// thumbnails may finish for a long time, and without a notification the
+// grid would keep stale square/gapped tiles until something else rebuilt it.
+        final elapsed = DateTime.now().difference(lastNotify);
+        if (changed >= 12 ||
+            (changed > 0 && elapsed >= const Duration(milliseconds: 600))) {
           notifyListeners();
+          lastNotify = DateTime.now();
           changed = 0;
         }
       }

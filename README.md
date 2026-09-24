@@ -132,7 +132,9 @@ PortaGallery is built for the opposite case:
 ### Library & data
 
 - **Import to album** — choose an existing album, create a new one, or import
-  to the library root. Imported files keep the source file's modified date.
+  to the library root. Imported files are stamped with the photo's EXIF date
+  taken (or the video's creation date), so they group under the date they
+  were captured instead of the date they were imported.
 - **Export / download** — save a copy to your Downloads folder.
 - **Share** via the platform share sheet.
 - **Backup report** — export a CSV report of your entire library.
@@ -351,6 +353,12 @@ is done locally from EXIF headers.
 Usually caused by previews cached by an older version. Open Settings →
 *Rebuild thumbnails* to clear the preview cache and regenerate it with the
 current version.
+
+**Android: the drive briefly shows as disconnected while photos load.**
+USB volumes can transiently fail to respond under heavy I/O. The app retries
+and only reports the drive as missing after several consecutive failed checks
+(~12 seconds), then rescans when it comes back. If it persists, reconnect the
+drive and tap the banner to rescan.
 
 **The app lags after browsing a lot.**
 Report it with a diagnostic log: Settings → *Diagnostic log location* →

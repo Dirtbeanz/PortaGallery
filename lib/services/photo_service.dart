@@ -330,10 +330,26 @@ class PhotoService {
     final targetPath = uniqueTargetPath(targetDir, fileName);
 
     await File(sourcePath).copy(targetPath);
+
+    // Stamp the copy with the photo's real capture date so imports do not
+    // all group under the day they were imported. Falls back to the source
+    // file's modified time when no embedded date is available.
+    DateTime? stamp;
     try {
-      final sourceStat = await File(sourcePath).stat();
-      await File(targetPath).setLastModified(sourceStat.modified);
+      stamp = isVideoPath(sourcePath)
+          ? await readVideoDateQuick(sourcePath)
+          : await readExifDateQuick(sourcePath);
     } catch (_) {}
+    if (stamp == null) {
+      try {
+        stamp = (await File(sourcePath).stat()).modified;
+      } catch (_) {}
+    }
+    if (stamp != null) {
+      try {
+        await File(targetPath).setLastModified(stamp);
+      } catch (_) {}
+    }
   }
 
   static Future<String> exportFile(String sourcePath, String targetPath) async {
@@ -670,6 +686,74 @@ class PhotoService {
       out.add((path, date, width, height));
     }
     return out;
+  }
+
+  /// Reads the creation date from an MP4/MOV `mvhd` box. Scans the first and
+/// last 256KB so it works whether the metadata sits at the start or the end.
+  static Future<DateTime?> readVideoDateQuick(String path) async {
+    RandomAccessFile? raf;
+    try {
+      final file = File(path);
+      final length = await file.length();
+      raf = await file.open();
+
+      DateTime? parse(List<int> b) {
+        for (var i = 0; i + 20 <= b.length; i++) {
+          if (b[i] == 0x6D &&
+              b[i + 1] == 0x76 &&
+              b[i + 2] == 0x68 &&
+              b[i + 3] == 0x64) {
+            final version = b[i + 4];
+            int seconds;
+            if (version == 1) {
+              if (i + 16 > b.length) continue;
+              final high = ((b[i + 8] << 24) |
+                      (b[i + 9] << 16) |
+                      (b[i + 10] << 8) |
+                      b[i + 11]) &
+                  0xFFFFFFFF;
+              final low = ((b[i + 12] << 24) |
+                      (b[i + 13] << 16) |
+                      (b[i + 14] << 8) |
+                      b[i + 15]) &
+                  0xFFFFFFFF;
+              if (high != 0) continue;
+              seconds = low;
+            } else {
+              if (i + 12 > b.length) continue;
+              seconds = ((b[i + 8] << 24) |
+                      (b[i + 9] << 16) |
+                      (b[i + 10] << 8) |
+                      b[i + 11]) &
+                  0xFFFFFFFF;
+            }
+            // MP4 times count seconds from 1904-01-01 UTC.
+            final unix = seconds - 2082844800;
+            if (unix <= 0) continue;
+            final date =
+                DateTime.fromMillisecondsSinceEpoch(unix * 1000, isUtc: true);
+            if (date.year < 1990 || date.year > 2100) continue;
+            return date.toLocal();
+          }
+        }
+        return null;
+      }
+
+      final head = await raf.read(262144);
+      var result = parse(head);
+      if (result == null && length > 262144) {
+        await raf.setPosition(length - 262144);
+        final tail = await raf.read(262144);
+        result = parse(tail);
+      }
+      return result;
+    } catch (_) {
+      return null;
+    } finally {
+      try {
+        await raf?.close();
+      } catch (_) {}
+    }
   }
 
   static int exifOrientation(List<int> b, int start, int length) {
