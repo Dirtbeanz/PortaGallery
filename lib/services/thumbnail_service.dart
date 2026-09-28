@@ -84,11 +84,27 @@ class ThumbnailService {
     return removed;
   }
 
-  static Future<bool> generate(PhotoItem photo) async {
+  static Future<bool> generate(PhotoItem photo, {double? trustedRatio}) async {
     Directory? temporary;
     try {
       final target = await expectedPath(photo);
-      if (await File(target).exists()) return true;
+      if (await File(target).exists()) {
+        // A cached thumbnail from an older build can have the wrong
+        // orientation. When a verified ratio is known, regenerate thumbnails
+        // that do not match it instead of showing them.
+        if (trustedRatio != null) {
+          final dims = PhotoService.readDimensions(target);
+          if (dims == null || dims.$1 <= 0 || dims.$2 <= 0) return true;
+          final ratio = dims.$1 / dims.$2;
+          final relative = (ratio - trustedRatio).abs() / trustedRatio;
+          if (relative <= 0.05) return true;
+          try {
+            await File(target).delete();
+          } catch (_) {}
+        } else {
+          return true;
+        }
+      }
       temporary = await Directory(p.dirname(target)).createTemp('thumb-');
       final output = p.join(temporary.path, 'thumbnail.jpg');
       final ok =
@@ -324,9 +340,12 @@ class ThumbnailService {
   }
 
   static Future<bool> generatePreview(PhotoItem photo) async {
-    if (kIsWeb || Platform.isAndroid) return false;
+    if (kIsWeb) return false;
     final target = await previewPath(photo);
     if (await File(target).exists()) return true;
+    if (Platform.isAndroid) {
+      return _androidPreview(photo, target);
+    }
     final source = photo.path;
     for (final exe in ['magick', 'convert', 'heif-convert']) {
       final intermediate = File('$target.$exe.png');
@@ -363,6 +382,33 @@ class ThumbnailService {
       }
     }
     return false;
+  }
+
+  static Future<bool> _androidPreview(PhotoItem photo, String target) async {
+    final intermediate = File('$target.android.jpg');
+    try {
+      final result = await FlutterImageCompress.compressAndGetFile(
+        photo.path,
+        intermediate.path,
+        format: CompressFormat.jpeg,
+        quality: 85,
+        minWidth: previewSize,
+        minHeight: previewSize,
+      );
+      if (result != null &&
+          await File(intermediate.path).exists() &&
+          await File(intermediate.path).length() > 0) {
+        await intermediate.rename(target);
+        return true;
+      }
+      return false;
+    } catch (_) {
+      return false;
+    } finally {
+      try {
+        if (await intermediate.exists()) await intermediate.delete();
+      } catch (_) {}
+    }
   }
 
   static Future<bool> _videoFrame(PhotoItem photo, String target) async {

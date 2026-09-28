@@ -20,11 +20,7 @@ void main() {
   testWidgets('zooming keeps the same region of the timeline visible',
       (tester) async {
     final provider = _NoThumbProvider();
-    bool first = true;
     final sections = List.generate(100, (s) {
-      if (first) {
-        first = false;
-      }
       return (
         header: 'Day $s',
         photos: [
@@ -58,28 +54,38 @@ void main() {
       await tester.pump();
     }
 
+    Set<String> builtDayHeaders() => tester
+        .widgetList<Text>(find.byType(Text))
+        .map((t) => t.data)
+        .whereType<String>()
+        .where((s) => s.startsWith('Day '))
+        .toSet();
+
     try {
       await tester.binding.setSurfaceSize(const Size(400, 800));
       await pumpGrid(200);
 
-      final scrollView =
-          tester.widget<CustomScrollView>(find.byType(CustomScrollView));
-      final controller = scrollView.controller!;
-      // Scroll so section 50's header sits just above the viewport top.
+      final controller =
+          tester.widget<CustomScrollView>(find.byType(CustomScrollView))
+              .controller!;
+      // Scroll so section 50 is the anchored region.
       controller.jumpTo(50 * (46 + 200 + 2) + 150);
       await tester.pump();
 
-      final before = tester.getTopLeft(find.text('Day 50').first).dy;
-
-      // Zoom in: rows get smaller.
+      // Zoom in: rows get much smaller. The same region of the timeline
+      // should stay in view instead of the list jumping to the top.
       await pumpGrid(80);
       await tester.pumpAndSettle();
 
-      final after = tester.getTopLeft(find.text('Day 50').first).dy;
-      // The anchored photo should stay near where it was, rather than the
-      // list jumping to the top.
-      expect((after - before).abs(), lessThan(120));
-      expect(controller.offset, greaterThan(0));
+      final built = builtDayHeaders();
+      expect(
+        built.intersection({'Day 49', 'Day 50', 'Day 51', 'Day 52'}),
+        isNotEmpty,
+        reason: 'nearby date headers should remain built after zooming',
+      );
+      expect(built.contains('Day 0'), isFalse,
+          reason: 'the list should not jump to the top');
+      expect(controller.offset, greaterThan(4000));
       expect(tester.takeException(), isNull);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());

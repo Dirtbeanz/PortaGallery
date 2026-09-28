@@ -413,10 +413,16 @@ class GalleryProvider extends ChangeNotifier {
           final stat = await File(candidate).stat();
           if (stat.type != FileSystemEntityType.file || stat.size == 0) return;
           // When the database already holds a verified aspect ratio for this
-          // file, trust it and skip reading headers — this removes two file
-          // reads per cached preview on startup (important on Android USB).
+          // file, trust it for layout but still check the cached thumbnail
+          // itself — legacy thumbnails can have the wrong orientation, which
+          // would otherwise letterbox inside the correctly-shaped tile.
           final trusted = entry.trustedRatio;
           if (trusted != null) {
+            final dims = PhotoService.readDimensions(candidate);
+            if (dims == null || dims.$1 <= 0 || dims.$2 <= 0) return;
+            final thumbRatio = dims.$1 / dims.$2;
+            final relative = (thumbRatio - trusted).abs() / trusted;
+            if (relative > 0.05) return;
             paths[entry.path] = candidate;
             ratios[entry.path] = trusted;
             return;
@@ -538,7 +544,9 @@ class GalleryProvider extends ChangeNotifier {
           String? target;
           double? ratio;
           try {
-            if (await ThumbnailService.generate(photo)) {
+            if (await ThumbnailService.generate(photo,
+                trustedRatio:
+                    photo.aspectRatio != 1.0 ? photo.aspectRatio : null)) {
               final candidate = await ThumbnailService.expectedPath(photo);
               final dims = PhotoService.readDimensions(candidate);
               if (dims != null && dims.$1 > 0 && dims.$2 > 0) {

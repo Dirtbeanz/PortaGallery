@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
@@ -91,18 +90,18 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
 
     final isHeic = _isHeic(photo.path);
     final isRaw = PhotoService.isRawPath(photo.path);
-    // Android can decode HEIC through the platform codec; Linux cannot.
-    final androidHeic = isHeic && Platform.isAndroid;
 
-    if (isRaw || (isHeic && !androidHeic) || _decodeFailed.contains(photo.path)) {
-      // Use a large generated preview when available; otherwise show the
-      // cached thumbnail until it is ready, so the view is never blank.
+    // HEIC and RAW need an external decoder (platform plugin on Android,
+    // ImageMagick/libheif on desktop). Flutter's own HEIC support is not
+    // reliable, so always go through the generated preview. Show the cached
+    // thumbnail meanwhile so the view is never blank.
+    if (isRaw || isHeic || _decodeFailed.contains(photo.path)) {
       final preview = _previews[photo.path];
       if (preview != null) {
         return ResizeImage(FileImage(File(preview)),
             width: targetW, allowUpscaling: false);
       }
-      if (!Platform.isAndroid) _ensurePreview(photo);
+      _ensurePreview(photo);
       final provider = context.read<GalleryProvider>();
       final thumb = provider.thumbPathOrNull(photo);
       if (thumb != null) return FileImage(File(thumb));
@@ -116,7 +115,6 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
 
   Future<void> _ensurePreview(PhotoItem photo) async {
     if (_previewPending.contains(photo.path)) return;
-    if (kIsWeb || Platform.isAndroid) return;
     _previewPending.add(photo.path);
     final ok = await ThumbnailService.generatePreview(photo);
     if (!mounted) {

@@ -38,6 +38,7 @@ class _PhotoGridState extends State<PhotoGrid> {
   final ScrollController _scrollController = ScrollController();
   Timer? _hideTimer;
   String? _activeLabel;
+  int? _activeSection;
   bool _showLabel = false;
   List<double> _sectionStarts = [];
   final List<double> _entryStarts = [];
@@ -166,7 +167,11 @@ class _PhotoGridState extends State<PhotoGrid> {
 
   void _onScroll() {
     if (_entryStarts.isEmpty) return;
-    final offset = _scrollController.offset + 1;
+    // Report the section of the row at the vertical center of the screen —
+    // that is what the user is looking at.
+    final viewport = _scrollController.position.viewportDimension;
+    final offset =
+        _scrollController.offset + (viewport > 0 ? viewport / 2 : 0);
     var lo = 0;
     var hi = _entryStarts.length - 1;
     var index = 0;
@@ -183,8 +188,9 @@ class _PhotoGridState extends State<PhotoGrid> {
     final section = _entries[index].section;
     if (section >= widget.sections.length) return;
     final label = widget.sections[section].header;
-    if (label != _activeLabel || !_showLabel) {
+    if (section != _activeSection || label != _activeLabel || !_showLabel) {
       setState(() {
+        _activeSection = section;
         _activeLabel = label;
         _showLabel = true;
       });
@@ -291,6 +297,11 @@ class _PhotoGridState extends State<PhotoGrid> {
               radius: const Radius.circular(10),
               child: CustomScrollView(
                 controller: _scrollController,
+                // Discard the sliver's child bookkeeping on zoom changes —
+                // after a layout change with different row heights,
+                // SliverList's dead-reckoned offsets can paint stale children
+                // at the new scroll position.
+                key: ValueKey('grid-${widget.targetRowHeight}'),
                 cacheExtent: 800,
                 slivers: [
                   SliverList(
@@ -299,7 +310,9 @@ class _PhotoGridState extends State<PhotoGrid> {
                         final entry = _entries[index];
                         if (entry.row < 0) {
                           return _DateHeader(
-                              label: widget.sections[entry.section].header);
+                            label: widget.sections[entry.section].header,
+                            highlighted: entry.section == _activeSection,
+                          );
                         }
                         return _buildRow(context,
                             layout[entry.section][entry.row], index,
@@ -434,27 +447,40 @@ class _RowItem {
 
 class _DateHeader extends StatelessWidget {
   final String label;
-  const _DateHeader({required this.label});
+  final bool highlighted;
+  const _DateHeader({required this.label, this.highlighted = false});
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Text(
+      label,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        color: highlighted ? scheme.onPrimary : scheme.primary,
+        fontWeight: highlighted ? FontWeight.w700 : FontWeight.w600,
+        fontSize: 13,
+        letterSpacing: 0.5,
+      ),
+    );
     return SizedBox(
       height: _PhotoGridState._headerHeight,
       child: Align(
         alignment: Alignment.centerLeft,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: Theme.of(context).colorScheme.primary,
-              fontWeight: FontWeight.w600,
-              fontSize: 13,
-              letterSpacing: 0.5,
-            ),
-          ),
+          child: highlighted
+              ? Material(
+                  color: scheme.primary,
+                  borderRadius: BorderRadius.circular(8),
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    child: text,
+                  ),
+                )
+              : text,
         ),
       ),
     );
