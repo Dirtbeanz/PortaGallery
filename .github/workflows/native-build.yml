@@ -1,0 +1,128 @@
+name: Native builds
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+  push:
+    branches: [main, native-rewrite, native-viewer]
+    paths:
+      - 'native/**'
+      - '.github/workflows/native-build.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Build debug APK
+        working-directory: native/android
+        run: gradle :app:assembleDebug --no-daemon
+
+      - name: Name APK
+        id: apk
+        run: |
+          VERSION="${{ github.event.release.tag_name || github.ref_name }}"
+          VERSION="${VERSION//\//-}"
+          ASSET="PortaGallery-native-${VERSION}-android-debug.apk"
+          cp native/android/app/build/outputs/apk/debug/app-debug.apk "$ASSET"
+          echo "asset=$ASSET" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portagallery-native-android
+          path: ${{ steps.apk.outputs.asset }}
+
+      - name: Upload APK to release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+          ASSET: ${{ steps.apk.outputs.asset }}
+        run: gh release upload "$TAG" "$ASSET" --clobber
+
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt 6 and build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake imagemagick libgl1-mesa-dev \
+            qt6-base-dev qt6-base-dev-tools \
+            qt6-declarative-dev qt6-declarative-dev-tools \
+            qt6-multimedia-dev \
+            qml6-module-qtmultimedia \
+            qml6-module-qtquick qml6-module-qtquick-controls \
+            qml6-module-qtquick-dialogs qml6-module-qtquick-layouts \
+            qml6-module-qtquick-templates qml6-module-qtquick-window \
+            qml6-module-qtqml-workerscript \
+            libqt6sql6-sqlite qt6-image-formats-plugins ffmpeg \
+            libfuse2t64
+
+      - name: Build Linux app
+        run: |
+          cmake -S native/linux -B build/linux -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/linux -j"$(nproc)"
+
+      - name: Build AppImage
+        id: appimage
+        run: |
+          mkdir -p tools
+          curl -fL -o tools/linuxdeploy \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          curl -fL -o tools/linuxdeploy-plugin-qt \
+            https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+          chmod +x tools/linuxdeploy tools/linuxdeploy-plugin-qt
+          convert packaging/logo.png -resize '512x512^' -gravity center \
+            -extent 512x512 native/linux/packaging/portagallery.png
+
+          export PATH="$PWD/tools:$PATH"
+          export QMAKE="$(command -v qmake6 || command -v qmake)"
+          export QML_SOURCES_PATHS="$PWD/native/linux/qml"
+          export APPIMAGE_EXTRACT_AND_RUN=1
+
+          ARCH=x86_64 ./tools/linuxdeploy --appdir AppDir --plugin qt \
+            --desktop-file native/linux/packaging/portagallery.desktop \
+            --icon-file native/linux/packaging/portagallery.png \
+            --executable build/linux/portagallery \
+            --output appimage
+
+          VERSION="${{ github.event.release.tag_name || github.ref_name }}"
+          VERSION="${VERSION//\//-}"
+          ASSET="PortaGallery-native-${VERSION}-x86_64.AppImage"
+          mv PortaGallery-*.AppImage "$ASSET"
+          echo "asset=$ASSET" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portagallery-native-linux
+          path: ${{ steps.appimage.outputs.asset }}
+
+      - name: Upload AppImage to release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+          ASSET: ${{ steps.appimage.outputs.asset }}
+        run: gh release upload "$TAG" "$ASSET" --clobber
