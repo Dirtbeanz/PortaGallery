@@ -284,6 +284,71 @@ class DatabaseService {
     return rows.map((r) => r['path'] as String).toSet();
   }
 
+  static const List<String> _pathTables = [
+    'favorites',
+    'notes',
+    'date_overrides',
+    'rotation_overrides',
+    'photo_cache',
+    'virtual_album_items',
+  ];
+
+  static String _escapeLike(String value) => value
+      .replaceAll('\\', '\\\\')
+      .replaceAll('%', '\\%')
+      .replaceAll('_', '\\_');
+
+  /// Moves stored metadata from one file path to another.
+  Future<void> moveFileData(String oldPath, String newPath,
+      {String? name, String? album}) async {
+    if (oldPath == newPath) return;
+    final db = await database;
+    await db.transaction((txn) async {
+      for (final table in _pathTables) {
+        await txn.delete(table, where: 'path = ?', whereArgs: [newPath]);
+        if (table == 'photo_cache') {
+          await txn.update(
+            table,
+            {
+              'path': newPath,
+              if (name != null) 'name': name,
+              if (album != null) 'album': album,
+            },
+            where: 'path = ?',
+            whereArgs: [oldPath],
+          );
+        } else {
+          await txn.update(
+            table,
+            {'path': newPath},
+            where: 'path = ?',
+            whereArgs: [oldPath],
+          );
+        }
+      }
+    });
+  }
+
+  /// Moves stored metadata under one folder prefix to another folder prefix.
+  /// Both prefixes must end with the path separator.
+  Future<void> moveFolderData(String oldPrefix, String newPrefix) async {
+    if (oldPrefix == newPrefix) return;
+    final db = await database;
+    final oldPattern = '${_escapeLike(oldPrefix)}%';
+    final newPattern = '${_escapeLike(newPrefix)}%';
+    await db.transaction((txn) async {
+      for (final table in _pathTables) {
+        await txn.delete(table,
+            where: "path LIKE ? ESCAPE '\\'", whereArgs: [newPattern]);
+        await txn.rawUpdate(
+          "UPDATE $table SET path = ? || substr(path, ?) "
+          "WHERE path LIKE ? ESCAPE '\\'",
+          [newPrefix, oldPrefix.length + 1, oldPattern],
+        );
+      }
+    });
+  }
+
   Future<void> removeMissingPaths(List<String> missingPaths) async {
     final db = await database;
     final batch = db.batch();

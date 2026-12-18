@@ -853,13 +853,30 @@ class GalleryProvider extends ChangeNotifier {
 
   Future<String?> exportPhoto(PhotoItem photo, String targetPath,
       {bool overwrite = true}) async {
+    File? temp;
     try {
-      if (overwrite && File(targetPath).existsSync()) {
+      final source = File(photo.path);
+      if (!await source.exists()) return null;
+      if (p.equals(p.absolute(photo.path), p.absolute(targetPath))) {
+        return targetPath;
+      }
+      if (!overwrite && await File(targetPath).exists()) return null;
+      final tempPath = p.join(
+        p.dirname(targetPath),
+        '.${p.basename(targetPath)}.${DateTime.now().microsecondsSinceEpoch}.tmp',
+      );
+      temp = File(tempPath);
+      await source.copy(tempPath);
+      if (await File(targetPath).exists()) {
         await File(targetPath).delete();
       }
-      await PhotoService.exportFile(photo.path, targetPath);
+      await temp.rename(targetPath);
+      temp = null;
       return targetPath;
     } catch (_) {
+      try {
+        if (temp != null && await temp.exists()) await temp.delete();
+      } catch (_) {}
       return null;
     }
   }
@@ -875,8 +892,8 @@ class GalleryProvider extends ChangeNotifier {
 
     var count = 0;
     for (final photo in photos) {
-      final target = p.join(dir.path, photo.name);
-      if (await exportPhoto(photo, target, overwrite: true) != null) {
+      final target = PhotoService.uniqueTargetPath(dir.path, photo.name);
+      if (await exportPhoto(photo, target, overwrite: false) != null) {
         count++;
       }
     }
@@ -938,24 +955,28 @@ class GalleryProvider extends ChangeNotifier {
   }
 
   Future<int> moveToTrash(List<PhotoItem> photos) async {
+    if (photos.isEmpty) return 0;
+    return _movePathsToTrash(photos.map((photo) => photo.path).toList());
+  }
+
+  Future<int> _movePathsToTrash(List<String> paths) async {
     final dir = _trashDirectory();
-    if (dir == null || photos.isEmpty) return 0;
+    if (dir == null || paths.isEmpty) return 0;
     final items = <TrashItem>[];
     final moved = <String>[];
-    for (final photo in photos) {
+    for (final path in paths) {
       try {
-        final target = await _uniqueTrashPath(photo.name);
+        final file = File(path);
+        if (!await file.exists()) continue;
+        final target = await _uniqueTrashPath(p.basename(path));
         if (target == null) continue;
-        final file = File(photo.path);
-        if (await file.exists()) {
-          await file.rename(target);
-        }
+        await file.rename(target);
         items.add(TrashItem(
           trashedPath: target,
-          originalPath: photo.path,
+          originalPath: path,
           deletedAt: DateTime.now(),
         ));
-        moved.add(photo.path);
+        moved.add(path);
       } catch (_) {}
     }
     if (items.isEmpty) return 0;
@@ -1034,17 +1055,34 @@ class GalleryProvider extends ChangeNotifier {
 
   Future<bool> renameAlbum(String albumPath, String newName) async {
     final library = libraryPath;
-    if (library == null || albumPath.isEmpty || newName.trim().isEmpty) {
-      return false;
-    }
+    final clean = _cleanName(newName);
+    if (library == null || albumPath.isEmpty || clean == null) return false;
+    final root = p.absolute(library);
+    final source = Directory(p.join(root, albumPath));
+    final target = Directory(p.join(root, clean));
+    var migrated = false;
     try {
-      final source = Directory(p.join(library, albumPath));
-      final target = Directory(p.join(library, newName.trim()));
       if (!await source.exists() || await target.exists()) return false;
       await source.rename(target.path);
+      if (!await _migrateStoredFolder(
+          _directoryPrefix(p.absolute(source.path)),
+          _directoryPrefix(p.absolute(target.path)))) {
+        try {
+          await target.rename(source.path);
+        } catch (_) {}
+        return false;
+      }
+      migrated = true;
       await rescan();
       return true;
     } catch (_) {
+      if (!migrated) {
+        try {
+          if (await target.exists() && !await source.exists()) {
+            await target.rename(source.path);
+          }
+        } catch (_) {}
+      }
       return false;
     }
   }
@@ -1052,23 +1090,31 @@ class GalleryProvider extends ChangeNotifier {
   Future<int> dissolveAlbum(String albumPath) async {
     final library = libraryPath;
     if (library == null || albumPath.isEmpty) return 0;
-    final dir = Directory(p.join(library, albumPath));
+    final root = p.absolute(library);
+    final dir = Directory(p.join(root, albumPath));
     var moved = 0;
     try {
       if (!await dir.exists()) return 0;
-      final entries = await dir.list(followLinks: false).toList();
-      for (final entry in entries) {
-        if (entry is! File) continue;
+      final files = await dir
+          .list(recursive: true, followLinks: false)
+          .whereType<File>()
+          .toList();
+      files.sort((a, b) => a.path.compareTo(b.path));
+      for (final file in files) {
         try {
           final target =
-              PhotoService.uniqueTargetPath(library, p.basename(entry.path));
-          await entry.rename(target);
+              PhotoService.uniqueTargetPath(root, p.basename(file.path));
+          await file.rename(target);
+          if (!await _migrateStoredPath(file.path, target, newAlbum: '')) {
+            try {
+              await File(target).rename(file.path);
+            } catch (_) {}
+            continue;
+          }
           moved++;
         } catch (_) {}
       }
-      try {
-        await dir.delete(recursive: true);
-      } catch (_) {}
+      await _deleteEmptyDirectories(dir);
       await rescan();
     } catch (_) {}
     return moved;
@@ -1077,15 +1123,17 @@ class GalleryProvider extends ChangeNotifier {
   Future<int> deleteAlbum(String albumPath) async {
     final library = libraryPath;
     if (library == null || albumPath.isEmpty) return 0;
-    final dir = Directory(p.join(library, albumPath));
+    final dir = Directory(p.join(p.absolute(library), albumPath));
     try {
       if (!await dir.exists()) return 0;
-      final photos =
-          _photos.where((photo) => photo.album == albumPath).toList();
-      final moved = await moveToTrash(photos);
-      try {
-        await dir.delete(recursive: true);
-      } catch (_) {}
+      final files = await dir
+          .list(recursive: true, followLinks: false)
+          .whereType<File>()
+          .toList();
+      files.sort((a, b) => a.path.compareTo(b.path));
+      final moved =
+          await _movePathsToTrash(files.map((file) => file.path).toList());
+      await _deleteEmptyDirectories(dir);
       await rescan();
       return moved;
     } catch (_) {
@@ -1094,19 +1142,28 @@ class GalleryProvider extends ChangeNotifier {
   }
 
   Future<bool> renamePhoto(PhotoItem photo, String newName) async {
-    if (newName.trim().isEmpty) return false;
+    final clean = _cleanName(newName);
+    if (clean == null) return false;
     final dir = p.dirname(photo.path);
     final ext = p.extension(photo.path);
-    final target = p.join(dir, '${newName.trim()}$ext');
+    final target = p.join(dir, '$clean$ext');
     if (target == photo.path) return true;
 
+    final file = File(photo.path);
+    var migrated = false;
     try {
-      final file = File(photo.path);
-      if (await file.exists()) {
-        await file.rename(target);
+      if (!await file.exists()) return false;
+      if (await File(target).exists() || await Directory(target).exists()) {
+        return false;
       }
-      _photos.removeWhere((x) => x.path == photo.path);
-      _photoIndex.remove(photo.path);
+      await file.rename(target);
+      if (!await _migrateStoredPath(photo.path, target)) {
+        try {
+          await File(target).rename(photo.path);
+        } catch (_) {}
+        return false;
+      }
+      migrated = true;
       _albums = _buildAlbums();
       _sectionsDirty = true;
       _visiblePhotosDirty = true;
@@ -1114,6 +1171,13 @@ class GalleryProvider extends ChangeNotifier {
       notifyListeners();
       return true;
     } catch (_) {
+      if (!migrated) {
+        try {
+          if (await File(target).exists() && !await file.exists()) {
+            await File(target).rename(photo.path);
+          }
+        } catch (_) {}
+      }
       return false;
     }
   }
@@ -1178,17 +1242,37 @@ class GalleryProvider extends ChangeNotifier {
   Future<int> movePhotosToAlbum(List<PhotoItem> photos, String albumPath) async {
     final path = libraryPath;
     if (path == null) return 0;
+    final root = p.absolute(path);
 
     var moved = 0;
     for (final photo in photos) {
-      final targetDir = p.join(path, albumPath);
+      final targetDir = p.join(root, albumPath);
+      String? target;
       try {
         await Directory(targetDir).create(recursive: true);
         final unique = PhotoService.uniqueTargetPath(targetDir, photo.name,
             excludePath: photo.path);
+        if (p.equals(unique, photo.path)) {
+          moved++;
+          continue;
+        }
         await File(photo.path).rename(unique);
+        target = unique;
+        if (!await _migrateStoredPath(photo.path, unique,
+            newAlbum: albumPath)) {
+          try {
+            await File(unique).rename(photo.path);
+          } catch (_) {}
+          continue;
+        }
         moved++;
-      } catch (_) {}
+      } catch (_) {
+        if (target != null) {
+          try {
+            await File(target).rename(photo.path);
+          } catch (_) {}
+        }
+      }
     }
 
     if (moved > 0) {
@@ -1196,5 +1280,176 @@ class GalleryProvider extends ChangeNotifier {
     }
     notifyListeners();
     return moved;
+  }
+
+  static String? _cleanName(String value) {
+    final name = value.trim();
+    if (name.isEmpty || name == '.' || name == '..') return null;
+    if (name.contains('/') ||
+        name.contains('\\') ||
+        name.contains('\x00')) {
+      return null;
+    }
+    return name;
+  }
+
+  static String _directoryPrefix(String path) =>
+      path.endsWith(p.separator) ? path : '$path${p.separator}';
+
+  String _albumForPath(String library, String filePath) {
+    final parent = p.dirname(filePath);
+    if (p.equals(parent, library)) return '';
+    return p.relative(parent, from: library);
+  }
+
+  PhotoItem _photoWithPath(
+      PhotoItem photo, String newPath, String newAlbum, String newName) {
+    return PhotoItem(
+      path: newPath,
+      name: newName,
+      album: newAlbum,
+      sizeBytes: photo.sizeBytes,
+      modifiedAt: photo.modifiedAt,
+      dateTaken: photo.dateTaken,
+      isVideo: photo.isVideo,
+      isFavorite: photo.isFavorite,
+      aspectRatio: photo.aspectRatio,
+    );
+  }
+
+  Future<bool> _migrateStoredPath(String oldPath, String newPath,
+      {String? newAlbum}) async {
+    try {
+      await _database.moveFileData(
+        oldPath,
+        newPath,
+        name: p.basename(newPath),
+        album: newAlbum,
+      );
+    } catch (_) {
+      return false;
+    }
+    _rekeySinglePath(oldPath, newPath, newAlbum: newAlbum);
+    return true;
+  }
+
+  Future<bool> _migrateStoredFolder(
+      String oldPrefix, String newPrefix) async {
+    try {
+      await _database.moveFolderData(oldPrefix, newPrefix);
+    } catch (_) {
+      return false;
+    }
+    _rekeyFolderPaths(oldPrefix, newPrefix);
+    return true;
+  }
+
+  void _rekeySinglePath(String oldPath, String newPath,
+      {String? newAlbum}) {
+    _favoritePaths.remove(newPath);
+    if (_favoritePaths.remove(oldPath)) _favoritePaths.add(newPath);
+    _notes.remove(newPath);
+    final note = _notes.remove(oldPath);
+    if (note != null) _notes[newPath] = note;
+    _dateOverrides.remove(newPath);
+    final date = _dateOverrides.remove(oldPath);
+    if (date != null) _dateOverrides[newPath] = date;
+    _rotationOverrides.remove(newPath);
+    final rotation = _rotationOverrides.remove(oldPath);
+    if (rotation != null) _rotationOverrides[newPath] = rotation;
+    _thumbPaths.remove(newPath);
+    final thumb = _thumbPaths.remove(oldPath);
+    if (thumb != null) _thumbPaths[newPath] = thumb;
+    _thumbFailed.remove(newPath);
+    if (_thumbFailed.remove(oldPath)) _thumbFailed.add(newPath);
+    _aspectRatios.remove(newPath);
+    final ratio = _aspectRatios.remove(oldPath);
+    if (ratio != null) _aspectRatios[newPath] = ratio;
+    _sectionsDirty = true;
+    _visiblePhotosDirty = true;
+    _favoritesCache = null;
+    final oldPhoto = _photoIndex.remove(oldPath);
+    if (oldPhoto == null) return;
+    final replacement = _photoWithPath(
+      oldPhoto,
+      newPath,
+      newAlbum ?? oldPhoto.album,
+      p.basename(newPath),
+    );
+    final index = _photos.indexWhere((item) => item.path == oldPath);
+    if (index >= 0) {
+      _photos[index] = replacement;
+    } else {
+      _photos.add(replacement);
+    }
+    _photoIndex[newPath] = replacement;
+  }
+
+  Set<String> _rekeySet(
+      Set<String> source, String oldPrefix, String newPrefix) {
+    source.removeWhere((path) => path.startsWith(newPrefix));
+    final oldPaths =
+        source.where((path) => path.startsWith(oldPrefix)).toList();
+    for (final path in oldPaths) {
+      source.remove(path);
+      source.add(newPrefix + path.substring(oldPrefix.length));
+    }
+    return source;
+  }
+
+  Map<String, T> _rekeyMap<T>(
+      Map<String, T> source, String oldPrefix, String newPrefix) {
+    source.removeWhere((key, _) => key.startsWith(newPrefix));
+    final moved = <String, T>{};
+    final oldKeys =
+        source.keys.where((key) => key.startsWith(oldPrefix)).toList();
+    for (final key in oldKeys) {
+      final value = source.remove(key);
+      if (value != null) {
+        moved[newPrefix + key.substring(oldPrefix.length)] = value;
+      }
+    }
+    source.addAll(moved);
+    return source;
+  }
+
+  void _rekeyFolderPaths(String oldPrefix, String newPrefix) {
+    _rekeySet(_favoritePaths, oldPrefix, newPrefix);
+    _rekeySet(_thumbFailed, oldPrefix, newPrefix);
+    _rekeyMap(_notes, oldPrefix, newPrefix);
+    _rekeyMap(_dateOverrides, oldPrefix, newPrefix);
+    _rekeyMap(_rotationOverrides, oldPrefix, newPrefix);
+    _rekeyMap(_thumbPaths, oldPrefix, newPrefix);
+    _rekeyMap(_aspectRatios, oldPrefix, newPrefix);
+    final library = libraryPath;
+    for (var i = 0; i < _photos.length; i++) {
+      final photo = _photos[i];
+      if (!photo.path.startsWith(oldPrefix)) continue;
+      final newPath = newPrefix + photo.path.substring(oldPrefix.length);
+      final album = library == null
+          ? photo.album
+          : _albumForPath(library, newPath);
+      final replacement = _photoWithPath(photo, newPath, album, photo.name);
+      _photos[i] = replacement;
+      _photoIndex.remove(photo.path);
+      _photoIndex[newPath] = replacement;
+    }
+    _sectionsDirty = true;
+    _visiblePhotosDirty = true;
+    _favoritesCache = null;
+  }
+
+  Future<void> _deleteEmptyDirectories(Directory dir) async {
+    try {
+      final entries = await dir.list(followLinks: false).toList();
+      for (final entry in entries) {
+        if (entry is Directory) {
+          await _deleteEmptyDirectories(entry);
+        }
+      }
+      if (await dir.list(followLinks: false).isEmpty) {
+        await dir.delete();
+      }
+    } catch (_) {}
   }
 }

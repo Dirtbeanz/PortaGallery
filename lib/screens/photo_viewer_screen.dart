@@ -365,10 +365,15 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
       dir = null;
     }
 
-    final base = dir?.path ?? p.dirname(_current.path);
-    final target = p.join(base, _current.name);
-
-    final saved = await provider.exportPhoto(_current, target, overwrite: true);
+    if (dir == null) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not download file')),
+      );
+      return;
+    }
+    final target = PhotoService.uniqueTargetPath(dir.path, _current.name);
+    final saved = await provider.exportPhoto(_current, target, overwrite: false);
 
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
