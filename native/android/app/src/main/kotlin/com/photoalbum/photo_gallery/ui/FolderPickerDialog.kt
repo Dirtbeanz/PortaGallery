@@ -25,8 +25,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ListTile
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -48,6 +49,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FolderPickerDialog(
     onDismiss: () -> Unit,
@@ -165,10 +167,12 @@ fun FolderPickerDialog(
                     } else {
                         LazyColumn(modifier = Modifier.heightIn(max = 200.dp)) {
                             items(roots) { root ->
-                                ListTile(
-                                    leading = { Icon(Icons.Outlined.Folder, contentDescription = null) },
-                                    title = { Text(root.second) },
-                                    subtitle = {
+                                ListItem(
+                                    leadingContent = {
+                                        Icon(Icons.Outlined.Folder, contentDescription = null)
+                                    },
+                                    headlineContent = { Text(root.second) },
+                                    supportingContent = {
                                         Text(root.first, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     },
                                     modifier = Modifier.clickable { openFolder(root.first) },
@@ -228,9 +232,11 @@ fun FolderPickerDialog(
                     } else {
                         LazyColumn(modifier = Modifier.heightIn(max = 240.dp)) {
                             items(folders) { folder ->
-                                ListTile(
-                                    leading = { Icon(Icons.Outlined.Folder, contentDescription = null) },
-                                    title = {
+                                ListItem(
+                                    leadingContent = {
+                                        Icon(Icons.Outlined.Folder, contentDescription = null)
+                                    },
+                                    headlineContent = {
                                         Text(
                                             folder.name,
                                             maxLines = 1,
