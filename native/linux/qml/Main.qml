@@ -11,6 +11,22 @@ ApplicationWindow {
     minimumHeight: 420
     visible: true
     title: "PortaGallery"
+    property bool favoritesOnly: false
+    property var displayedPhotos: {
+        var list = gallery.photos || []
+        if (!favoritesOnly) return list
+        var result = []
+        for (var i = 0; i < list.length; i++) {
+            if (list[i] && list[i].isFavorite === true) result.push(list[i])
+        }
+        return result
+    }
+
+    onDisplayedPhotosChanged: {
+        if (viewerPopup.opened && (!displayedPhotos || displayedPhotos.length === 0)) {
+            viewerPopup.close()
+        }
+    }
 
     header: ToolBar {
         RowLayout {
@@ -25,6 +41,11 @@ ApplicationWindow {
                 text: "Rescan"
                 enabled: !gallery.busy && gallery.libraryPath.length > 0
                 onClicked: gallery.rescan()
+            }
+            ToolButton {
+                text: window.favoritesOnly ? "Show all" : "Favorites"
+                enabled: gallery.photos.length > 0
+                onClicked: window.favoritesOnly = !window.favoritesOnly
             }
             Label {
                 Layout.fillWidth: true
@@ -65,7 +86,20 @@ ApplicationWindow {
             width: viewerPopup.availableWidth
             height: viewerPopup.availableHeight
             active: false
+            photos: window.displayedPhotos
             onCloseRequested: viewerPopup.close()
+            onFavoriteToggled: function(photoPath, favorite) {
+                gallery.setFavorite(photoPath, favorite)
+            }
+            onRotateRequested: function(photoPath, delta) {
+                gallery.rotate(photoPath, delta)
+            }
+            onSaveNotesRequested: function(photoPath, tagsText, comment) {
+                gallery.saveNotes(photoPath, tagsText, comment)
+            }
+            onSetDateRequested: function(photoPath, dateText) {
+                gallery.setDateOverride(photoPath, dateText)
+            }
         }
 
         onAboutToShow: {
@@ -95,10 +129,9 @@ ApplicationWindow {
 
             JustifiedGrid {
                 anchors.fill: parent
-                visible: gallery.photos.length > 0
-                photos: gallery.photos
+                visible: window.displayedPhotos.length > 0
+                photos: window.displayedPhotos
                 onPhotoClicked: function(photo, index) {
-                    viewer.photos = gallery.photos
                     viewer.currentIndex = index
                     viewer.controlsVisible = true
                     viewerPopup.open()
@@ -108,16 +141,18 @@ ApplicationWindow {
 
             ColumnLayout {
                 anchors.centerIn: parent
-                visible: gallery.photos.length === 0
+                visible: window.displayedPhotos.length === 0
                 width: Math.min(parent.width - 48, 460)
                 spacing: 12
 
                 Label {
                     Layout.alignment: Qt.AlignHCenter
                     Layout.fillWidth: true
-                    text: gallery.photos.length === 0 && gallery.busy
-                          ? "Scanning library..."
-                          : (gallery.libraryPath.length > 0 ? "No photos found" : "Choose your photo library")
+                    text: window.favoritesOnly
+                          ? "No favorites yet"
+                          : (gallery.photos.length === 0 && gallery.busy
+                             ? "Scanning library..."
+                             : (gallery.libraryPath.length > 0 ? "No photos found" : "Choose your photo library"))
                     font.pixelSize: 20
                     font.bold: true
                     horizontalAlignment: Text.AlignHCenter
@@ -128,11 +163,13 @@ ApplicationWindow {
                     wrapMode: Text.WordWrap
                     horizontalAlignment: Text.AlignHCenter
                     color: "#888888"
-                    text: gallery.busy
-                          ? "Scanning library..."
-                          : (gallery.libraryPath.length > 0
-                             ? "This folder has no supported photos or videos."
-                             : "Pick a folder on your drive and PortaGallery will scan it.")
+                    text: window.favoritesOnly
+                          ? "Mark photos as favorite in the viewer to see them here."
+                          : (gallery.busy
+                             ? "Scanning library..."
+                             : (gallery.libraryPath.length > 0
+                                ? "This folder has no supported photos or videos."
+                                : "Pick a folder on your drive and PortaGallery will scan it."))
                 }
                 Button {
                     Layout.alignment: Qt.AlignHCenter

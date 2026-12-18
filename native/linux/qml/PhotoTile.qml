@@ -8,6 +8,8 @@ Rectangle {
     property real tileWidth: 160
     property real tileHeight: 160
     property string thumbUrl: ""
+    readonly property int rotationTurns: photo && photo.rotation ? photo.rotation : 0
+    readonly property bool rotatedOdd: rotationTurns % 2 !== 0
     signal clicked()
 
     width: tileWidth
@@ -50,7 +52,10 @@ Rectangle {
 
     Image {
         id: preview
-        anchors.fill: parent
+        anchors.centerIn: parent
+        width: tile.rotatedOdd ? tile.tileHeight : tile.tileWidth
+        height: tile.rotatedOdd ? tile.tileWidth : tile.tileHeight
+        rotation: tile.rotationTurns * 90
         source: tile.thumbUrl
         asynchronous: true
         cache: true
@@ -64,6 +69,24 @@ Rectangle {
         text: tile.photo && tile.photo.isVideo ? "Video" : "No preview"
         color: "#a0a0a8"
         font.pixelSize: 12
+    }
+
+    Rectangle {
+        visible: tile.photo && tile.photo.isFavorite
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.margins: 4
+        width: 20
+        height: 20
+        radius: 10
+        color: "#99000000"
+
+        Label {
+            anchors.centerIn: parent
+            text: "♥"
+            color: "#ff5252"
+            font.pixelSize: 12
+        }
     }
 
     Rectangle {

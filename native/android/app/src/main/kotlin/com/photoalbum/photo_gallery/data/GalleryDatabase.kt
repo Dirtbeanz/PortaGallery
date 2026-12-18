@@ -100,7 +100,7 @@ class GalleryDatabase(context: Context) {
                     statement.bindLong(5, photo.modifiedAt)
                     statement.bindLong(6, if (photo.isVideo) 1L else 0L)
                     statement.bindDouble(7, photo.aspectRatio)
-                    val date = photo.dateTaken
+                    val date = photo.exifDateTaken
                     if (date == null) statement.bindNull(8) else statement.bindLong(8, date)
                     statement.bindLong(9, 2L)
                     statement.bindLong(10, 2L)
@@ -163,11 +163,123 @@ class GalleryDatabase(context: Context) {
                         isVideo = cursor.getInt(5) == 1,
                         aspectRatio = aspectRatio,
                         dateTaken = dateTaken,
+                        exifDateTaken = dateTaken,
                     )
                 )
             }
         }
         return result
+    }
+
+    @Synchronized
+    fun loadFavorites(): Set<String> {
+        val db = open()
+        val result = HashSet<String>()
+        db.query("favorites", arrayOf("path"), null, null, null, null, null).use { cursor ->
+            while (cursor.moveToNext()) {
+                cursor.getString(0)?.let { result.add(it) }
+            }
+        }
+        return result
+    }
+
+    @Synchronized
+    fun loadNotes(): Map<String, PhotoNotes> {
+        val db = open()
+        val result = HashMap<String, PhotoNotes>()
+        db.query("notes", arrayOf("path", "tags", "comment"), null, null, null, null, null).use { cursor ->
+            while (cursor.moveToNext()) {
+                val path = cursor.getString(0) ?: continue
+                val rawTags = cursor.getString(1) ?: ""
+                val tags = rawTags.split(',')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                val comment = (cursor.getString(2) ?: "").trim()
+                result[path] = PhotoNotes(tags = tags, comment = comment)
+            }
+        }
+        return result
+    }
+
+    @Synchronized
+    fun loadDateOverrides(): Map<String, Long> {
+        val db = open()
+        val result = HashMap<String, Long>()
+        db.query("date_overrides", arrayOf("path", "date_taken"), null, null, null, null, null).use { cursor ->
+            while (cursor.moveToNext()) {
+                val path = cursor.getString(0) ?: continue
+                result[path] = cursor.getLong(1)
+            }
+        }
+        return result
+    }
+
+    @Synchronized
+    fun loadRotationOverrides(): Map<String, Int> {
+        val db = open()
+        val result = HashMap<String, Int>()
+        db.query("rotation_overrides", arrayOf("path", "quarter_turns"), null, null, null, null, null).use { cursor ->
+            while (cursor.moveToNext()) {
+                val path = cursor.getString(0) ?: continue
+                result[path] = cursor.getInt(1)
+            }
+        }
+        return result
+    }
+
+    @Synchronized
+    fun setFavorite(path: String, favorite: Boolean) {
+        val db = open()
+        if (favorite) {
+            db.execSQL(
+                "INSERT OR REPLACE INTO favorites (path, added_at) VALUES (?, ?)",
+                arrayOf<Any>(path, System.currentTimeMillis()),
+            )
+        } else {
+            db.delete("favorites", "path = ?", arrayOf(path))
+        }
+    }
+
+    @Synchronized
+    fun saveNotes(path: String, tags: List<String>, comment: String) {
+        val db = open()
+        val cleanTags = tags.map { it.trim() }.filter { it.isNotEmpty() }
+        val cleanComment = comment.trim()
+        if (cleanTags.isEmpty() && cleanComment.isEmpty()) {
+            db.delete("notes", "path = ?", arrayOf(path))
+            return
+        }
+        db.execSQL(
+            "INSERT OR REPLACE INTO notes (path, tags, comment) VALUES (?, ?, ?)",
+            arrayOf<Any>(path, cleanTags.joinToString(","), cleanComment),
+        )
+    }
+
+    @Synchronized
+    fun setDateOverride(path: String, dateMillis: Long?) {
+        val db = open()
+        if (dateMillis == null) {
+            db.delete("date_overrides", "path = ?", arrayOf(path))
+            return
+        }
+        db.execSQL(
+            "INSERT OR REPLACE INTO date_overrides (path, date_taken) VALUES (?, ?)",
+            arrayOf<Any>(path, dateMillis),
+        )
+    }
+
+    @Synchronized
+    fun setRotationOverride(path: String, quarterTurns: Int) {
+        val db = open()
+        val turns = ((quarterTurns % 4) + 4) % 4
+        if (turns == 0) {
+            db.delete("rotation_overrides", "path = ?", arrayOf(path))
+            return
+        }
+        db.execSQL(
+            "INSERT OR REPLACE INTO rotation_overrides (path, quarter_turns) VALUES (?, ?)",
+            arrayOf<Any>(path, turns),
+        )
     }
 
     private fun normalizeRoot(rootPath: String): String {

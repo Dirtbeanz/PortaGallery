@@ -1,8 +1,10 @@
 #pragma once
 
 #include <QFutureWatcher>
+#include <QHash>
 #include <QList>
 #include <QObject>
+#include <QSet>
 #include <QString>
 #include <QUrl>
 #include <QVariantList>
@@ -32,6 +34,12 @@ public:
 
     Q_INVOKABLE void chooseLibrary(const QUrl &folderUrl);
     Q_INVOKABLE void rescan();
+    Q_INVOKABLE void setFavorite(const QString &path, bool favorite);
+    Q_INVOKABLE void rotate(const QString &path, int delta);
+    Q_INVOKABLE void saveNotes(const QString &path, const QString &tagsText,
+                               const QString &comment);
+    Q_INVOKABLE void setDateOverride(const QString &path,
+                                     const QString &dateText);
 
 signals:
     void photosChanged();
@@ -45,6 +53,9 @@ private slots:
 
 private:
     void setPhotos(const QList<Photo> &photos);
+    QList<Photo> applyMetadata(const QList<Photo> &photos) const;
+    void reloadMetadata();
+    void refreshPhotos();
     void startScan();
     void setError(const QString &text);
     void setStatus(const QString &text);
@@ -54,6 +65,10 @@ private:
     AppConfig m_config;
     QList<Photo> m_photos;
     QVariantList m_photoVariant;
+    QSet<QString> m_favorites;
+    QHash<QString, PhotoNotes> m_notes;
+    QHash<QString, qint64> m_dateOverrides;
+    QHash<QString, int> m_rotationOverrides;
     bool m_busy = false;
     QString m_statusText;
     QString m_errorText;

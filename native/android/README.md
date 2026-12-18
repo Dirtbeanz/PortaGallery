@@ -2,8 +2,9 @@
 
 Kotlin + Jetpack Compose rewrite for Android. Current milestone: pick a library
 folder, scan it in the background, cache the list in SQLite, show a justified
-thumbnail grid backed by an on-disk thumbnail cache, and open a full-screen
-photo/video viewer from any tile.
+thumbnail grid backed by an on-disk thumbnail cache, open a full-screen
+photo/video viewer from any tile, and keep favorites, tags, comments, date
+overrides, and rotation in the shared SQLite database.
 
 ## Requirements
 
@@ -46,17 +47,19 @@ and layout used by the Flutter app.
 - `data/ConfigStore.kt` — compatible `config.json` read/write with atomic move.
 - `data/GalleryDatabase.kt` — opens `photo_gallery.db` directly with
   `user_version` 9 and the shared schema; loads cache scoped to the library
-  root and replaces `photo_cache` in one transaction.
+  root, replaces `photo_cache` in one transaction, and reads/writes favorites,
+  notes, date overrides, and rotation overrides.
 - `data/PhotoScanner.kt` — background folder scan, extension rules, hidden and
   `.nomedia` handling, EXIF dates and aspect ratios.
 - `data/ThumbnailStore.kt` — Flutter-compatible FNV-1a cache key, at most 3
   concurrent jobs, 384px longest side, JPEG quality 78, temp-file + rename.
-- `ui/GalleryViewModel.kt` — app state, cached startup, background rescan.
+- `ui/GalleryViewModel.kt` — app state, cached startup, background rescan,
+  metadata maps, and favorite/rotation/notes/date updates.
 - `ui/PhotoGrid.kt` — justified rows at 120dp target height, visible rows only.
 - `ui/FolderPickerDialog.kt` — volume/folder browser, all-files access prompt,
   manual path entry.
-- `ui/GalleryScreen.kt` — setup and library screens, opens the viewer from a
-  tile tap.
+- `ui/GalleryScreen.kt` — setup and library screens, favorites filter toggle,
+  opens the viewer from a tile tap.
 - `ui/PhotoViewerScreen.kt` — full-screen pager, image pinch/double-tap zoom,
   overlay bar, and Media3 video playback.
 - `MainActivity.kt` — entry point and Material 3 theme.
@@ -72,16 +75,24 @@ and layout used by the Flutter app.
 - Videos use AndroidX Media3 ExoPlayer with the default player controls. Only
   the settled current page plays; leaving the page or closing the viewer
   releases the player.
+- Top bar heart toggles the favorite for the current photo. The overflow menu
+  has Rotate left, Rotate right, Tags & comment, Change date, and Clear date
+  override. Tags are comma-separated in the editor and saved as a comma-joined
+  list in the shared `notes` table. Date overrides store local midnight in
+  `date_overrides`; clearing an override restores the EXIF or cached date.
+- Rotation is saved in `rotation_overrides` as 0..3 quarter turns and applies to
+  grid tiles, row aspect ratios, and viewer images.
+- The library top bar has a favorites-only filter. Favorite tiles show a small
+  heart marker.
 
 ## Known limits in this milestone
 
 - RAW formats and HEIC on Android 8/9 show placeholders until the thumbnail
   and viewer loaders are extended.
 - Video pages do not support pinch zoom; use the Media3 controls.
-- No metadata sheet, rotate, favorite, share, or delete actions in the viewer
-  yet.
-- Draft orientation/date changes are not saved back to the DB after thumbnail
-  generation yet; the scan result is the source for those values.
+- No metadata details sheet, share, or delete actions in the viewer yet.
+- Date overrides are not applied to the scan cache's `date_taken`; they live in
+  `date_overrides` and are merged at read time.
 - No map, tags, albums, collections, trash, duplicates, import/export, or
   hidden-folder toggle yet. The database tables for those features already
   exist so later milestones do not need a migration.

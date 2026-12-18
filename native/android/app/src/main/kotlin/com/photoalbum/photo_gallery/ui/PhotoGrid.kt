@@ -11,12 +11,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material3.Icon
@@ -30,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -105,7 +108,8 @@ private fun buildRows(
 
     for ((index, photo) in photos.withIndex()) {
         val rawRatio = photo.aspectRatio
-        val ratio = if (rawRatio.isFinite() && rawRatio > 0.05) rawRatio else 1.0
+        val baseRatio = if (rawRatio.isFinite() && rawRatio > 0.05) rawRatio else 1.0
+        val ratio = if (photo.rotation % 2 == 1) 1.0 / baseRatio else baseRatio
         val itemWidth =
             (rowHeight * ratio).toFloat().coerceIn(1f, availableWidth)
         val gap = if (current.isEmpty()) 0f else spacing
@@ -146,12 +150,20 @@ private fun PhotoTile(
         contentAlignment = Alignment.Center,
     ) {
         val file = thumbnail
+        val turns = ((photo.rotation % 4) + 4) % 4
         if (file != null) {
+            val imageModifier = if (turns % 2 == 1) {
+                Modifier.requiredSize(width = height, height = width)
+            } else {
+                Modifier.fillMaxSize()
+            }
             AsyncImage(
                 model = file,
                 contentDescription = photo.name,
                 contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize(),
+                modifier = imageModifier.graphicsLayer {
+                    rotationZ = turns * 90f
+                },
             )
         } else {
             Icon(
@@ -160,6 +172,24 @@ private fun PhotoTile(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                 modifier = Modifier.size(28.dp),
             )
+        }
+
+        if (photo.isFavorite) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(3.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Favorite,
+                    contentDescription = "Favorite",
+                    tint = Color(0xFFFF5252),
+                    modifier = Modifier.size(14.dp),
+                )
+            }
         }
 
         if (photo.isVideo) {

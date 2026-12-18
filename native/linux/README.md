@@ -82,11 +82,18 @@ modules. Video playback still depends on the media backend on the system.
   Previous, and Next buttons and shows the file name and position.
 - Videos use Qt Multimedia in this milestone (instead of libmpv) with basic
   play/pause, position slider, and error text.
+- Viewer top-bar actions: Fav/Unfav toggles `favorites`, RotL/RotR saves a
+  quarter-turn override in `rotation_overrides`, Notes edits comma-separated
+  tags and a comment in `notes`, and Date edits or clears `date_overrides`
+  with a `YYYY-MM-DD` value. Rotation is applied to grid row sizing, tiles,
+  and viewer images.
+- The library top bar has a Favorites filter. Favorite tiles show a heart
+  marker.
 
 ## Current limits
 
-- No swipe gesture on desktop, metadata panel, rotate, favorite, tags, albums,
-  collections, trash, duplicates, or map yet.
+- No swipe gesture on desktop, metadata details panel, albums, collections,
+  trash, duplicates, or map yet.
 - Video controls are basic (play/pause and seek). Video playback depends on the
   installed Qt Multimedia backend.
 - Video thumbnails in the grid need `ffmpeg`; otherwise videos show a placeholder.

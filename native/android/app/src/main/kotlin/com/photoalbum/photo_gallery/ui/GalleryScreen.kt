@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Image
@@ -118,8 +120,12 @@ private fun LibraryScreen(
 ) {
     var showPicker by remember { mutableStateOf(false) }
     var viewerIndex by remember { mutableStateOf<Int?>(null) }
+    var favoritesOnly by remember { mutableStateOf(false) }
     val libraryPath = state.libraryPath.orEmpty()
     val folderName = File(libraryPath).name.ifEmpty { libraryPath }
+    val displayedPhotos = remember(state.photos, favoritesOnly) {
+        if (favoritesOnly) state.photos.filter { it.isFavorite } else state.photos
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
@@ -133,6 +139,20 @@ private fun LibraryScreen(
                     )
                 },
                 actions = {
+                    IconButton(onClick = { favoritesOnly = !favoritesOnly }) {
+                        Icon(
+                            imageVector = if (favoritesOnly) {
+                                Icons.Default.Favorite
+                            } else {
+                                Icons.Default.FavoriteBorder
+                            },
+                            contentDescription = if (favoritesOnly) {
+                                "Show all photos"
+                            } else {
+                                "Show favorites"
+                            },
+                        )
+                    }
                     IconButton(onClick = { viewModel.rescan() }) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
@@ -188,7 +208,7 @@ private fun LibraryScreen(
                             )
                         }
                     }
-                    state.photos.isEmpty() -> {
+                    displayedPhotos.isEmpty() -> {
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -197,14 +217,22 @@ private fun LibraryScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.Image,
+                                imageVector = if (favoritesOnly) {
+                                    Icons.Default.FavoriteBorder
+                                } else {
+                                    Icons.Outlined.Image
+                                },
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(72.dp),
                             )
                             Spacer(Modifier.height(12.dp))
                             Text(
-                                text = "No photos found in this folder.",
+                                text = if (favoritesOnly) {
+                                    "No favorites yet."
+                                } else {
+                                    "No photos found in this folder."
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 textAlign = TextAlign.Center,
                             )
@@ -212,7 +240,7 @@ private fun LibraryScreen(
                     }
                     else -> {
                         JustifiedPhotoGrid(
-                            photos = state.photos,
+                            photos = displayedPhotos,
                             viewModel = viewModel,
                             modifier = Modifier.fillMaxSize(),
                             onPhotoClick = { _, index -> viewerIndex = index },
@@ -223,11 +251,15 @@ private fun LibraryScreen(
         }
     }
         val openIndex = viewerIndex
-        if (openIndex != null && openIndex in state.photos.indices) {
+        if (openIndex != null && openIndex in displayedPhotos.indices) {
             PhotoViewerScreen(
-                photos = state.photos,
+                photos = displayedPhotos,
                 initialIndex = openIndex,
                 onClose = { viewerIndex = null },
+                onToggleFavorite = viewModel::toggleFavorite,
+                onSetRotation = viewModel::setRotation,
+                onSaveNotes = viewModel::saveNotes,
+                onSetDate = viewModel::setDateTaken,
             )
         }
     }

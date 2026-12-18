@@ -146,6 +146,7 @@ ScanResult Scanner::scan(const QString &rootPath, bool showHidden) {
             photo.isVideo = isVideo;
             photo.aspectRatio =
                 isVideo ? (16.0 / 9.0) : imageAspectRatio(photo.path);
+            photo.exifDateTaken = photo.dateTaken;
             result.photos.append(std::move(photo));
         }
     }

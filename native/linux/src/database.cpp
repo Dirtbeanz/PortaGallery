@@ -1,5 +1,6 @@
 #include "database.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QSqlDatabase>
@@ -121,6 +122,7 @@ QList<Photo> Database::loadPhotos(const QString &root,
                 photo.dateTaken = dateValue.isNull()
                                       ? -1
                                       : dateValue.toLongLong();
+                photo.exifDateTaken = photo.dateTaken;
                 photos.append(photo);
             }
         }
@@ -193,8 +195,8 @@ bool Database::replacePhotos(const QList<Photo> &photos, QString *errorOut) cons
                     insert.bindValue(4, QVariant::fromValue<qlonglong>(photo.modifiedAt));
                     insert.bindValue(5, photo.isVideo ? 1 : 0);
                     insert.bindValue(6, photo.aspectRatio);
-                    insert.bindValue(7, photo.dateTaken >= 0
-                                            ? QVariant::fromValue<qlonglong>(photo.dateTaken)
+                    insert.bindValue(7, photo.exifDateTaken >= 0
+                                            ? QVariant::fromValue<qlonglong>(photo.exifDateTaken)
                                             : QVariant());
                     if (!insert.exec()) {
                         ok = false;
@@ -222,4 +224,253 @@ bool Database::replacePhotos(const QList<Photo> &photos, QString *errorOut) cons
     }
     QSqlDatabase::removeDatabase(connectionName);
     return ok;
+}
+
+bool Database::withDb(
+    const std::function<bool(QSqlDatabase &, QString *)> &fn,
+    QString *errorOut) const {
+    const QString connectionName = nextConnectionName();
+    bool ok = false;
+    {
+        QSqlDatabase db =
+            QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connectionName);
+        db.setDatabaseName(m_dbPath);
+        if (!db.open()) {
+            if (errorOut) {
+                *errorOut = QStringLiteral("Could not open database: %1")
+                                .arg(db.lastError().text());
+            }
+        } else if (applySchema(db, errorOut)) {
+            ok = fn(db, errorOut);
+        }
+        if (db.isOpen()) db.close();
+        db = QSqlDatabase();
+    }
+    QSqlDatabase::removeDatabase(connectionName);
+    return ok;
+}
+
+QSet<QString> Database::loadFavorites() const {
+    QSet<QString> result;
+    withDb(
+        [&result](QSqlDatabase &db, QString *) {
+            QSqlQuery query(db);
+            query.setForwardOnly(true);
+            if (!query.exec(QStringLiteral("SELECT path FROM favorites"))) {
+                return false;
+            }
+            while (query.next()) {
+                const QString path = query.value(0).toString();
+                if (!path.isEmpty()) result.insert(path);
+            }
+            return true;
+        },
+        nullptr);
+    return result;
+}
+
+QHash<QString, PhotoNotes> Database::loadNotes() const {
+    QHash<QString, PhotoNotes> result;
+    withDb(
+        [&result](QSqlDatabase &db, QString *) {
+            QSqlQuery query(db);
+            query.setForwardOnly(true);
+            if (!query.exec(QStringLiteral(
+                    "SELECT path, tags, comment FROM notes"))) {
+                return false;
+            }
+            while (query.next()) {
+                const QString path = query.value(0).toString();
+                if (path.isEmpty()) continue;
+                PhotoNotes notes;
+                const QString rawTags = query.value(1).toString();
+                const QStringList parts = rawTags.split(QLatin1Char(','));
+                for (const QString &part : parts) {
+                    const QString tag = part.trimmed();
+                    if (!tag.isEmpty()) notes.tags.append(tag);
+                }
+                notes.comment = query.value(2).toString().trimmed();
+                result.insert(path, notes);
+            }
+            return true;
+        },
+        nullptr);
+    return result;
+}
+
+QHash<QString, qint64> Database::loadDateOverrides() const {
+    QHash<QString, qint64> result;
+    withDb(
+        [&result](QSqlDatabase &db, QString *) {
+            QSqlQuery query(db);
+            query.setForwardOnly(true);
+            if (!query.exec(QStringLiteral(
+                    "SELECT path, date_taken FROM date_overrides"))) {
+                return false;
+            }
+            while (query.next()) {
+                const QString path = query.value(0).toString();
+                if (!path.isEmpty()) {
+                    result.insert(path, query.value(1).toLongLong());
+                }
+            }
+            return true;
+        },
+        nullptr);
+    return result;
+}
+
+QHash<QString, int> Database::loadRotationOverrides() const {
+    QHash<QString, int> result;
+    withDb(
+        [&result](QSqlDatabase &db, QString *) {
+            QSqlQuery query(db);
+            query.setForwardOnly(true);
+            if (!query.exec(QStringLiteral(
+                    "SELECT path, quarter_turns FROM rotation_overrides"))) {
+                return false;
+            }
+            while (query.next()) {
+                const QString path = query.value(0).toString();
+                const int turns = ((query.value(1).toInt() % 4) + 4) % 4;
+                if (!path.isEmpty() && turns != 0) result.insert(path, turns);
+            }
+            return true;
+        },
+        nullptr);
+    return result;
+}
+
+bool Database::setFavorite(const QString &path, bool favorite,
+                           QString *errorOut) const {
+    return withDb(
+        [&path, favorite](QSqlDatabase &db, QString *errorOut) {
+            QSqlQuery query(db);
+            if (favorite) {
+                if (!query.prepare(QStringLiteral(
+                        "INSERT OR REPLACE INTO favorites (path, added_at) "
+                        "VALUES (?, ?)"))) {
+                    if (errorOut) *errorOut = query.lastError().text();
+                    return false;
+                }
+                query.addBindValue(path);
+                query.addBindValue(QVariant::fromValue<qlonglong>(
+                    QDateTime::currentMSecsSinceEpoch()));
+            } else {
+                if (!query.prepare(QStringLiteral(
+                        "DELETE FROM favorites WHERE path = ?"))) {
+                    if (errorOut) *errorOut = query.lastError().text();
+                    return false;
+                }
+                query.addBindValue(path);
+            }
+            if (!query.exec()) {
+                if (errorOut) *errorOut = query.lastError().text();
+                return false;
+            }
+            return true;
+        },
+        errorOut);
+}
+
+bool Database::saveNotes(const QString &path, const QStringList &tags,
+                         const QString &comment, QString *errorOut) const {
+    QStringList cleanTags;
+    for (const QString &raw : tags) {
+        const QString tag = raw.trimmed();
+        if (!tag.isEmpty() && !cleanTags.contains(tag)) cleanTags.append(tag);
+    }
+    const QString cleanComment = comment.trimmed();
+    return withDb(
+        [&path, &cleanTags, &cleanComment](QSqlDatabase &db,
+                                          QString *errorOut) {
+            QSqlQuery query(db);
+            if (cleanTags.isEmpty() && cleanComment.isEmpty()) {
+                if (!query.prepare(QStringLiteral(
+                        "DELETE FROM notes WHERE path = ?"))) {
+                    if (errorOut) *errorOut = query.lastError().text();
+                    return false;
+                }
+                query.addBindValue(path);
+            } else {
+                if (!query.prepare(QStringLiteral(
+                        "INSERT OR REPLACE INTO notes (path, tags, comment) "
+                        "VALUES (?, ?, ?)"))) {
+                    if (errorOut) *errorOut = query.lastError().text();
+                    return false;
+                }
+                query.addBindValue(path);
+                query.addBindValue(cleanTags.join(QLatin1Char(',')));
+                query.addBindValue(cleanComment);
+            }
+            if (!query.exec()) {
+                if (errorOut) *errorOut = query.lastError().text();
+                return false;
+            }
+            return true;
+        },
+        errorOut);
+}
+
+bool Database::setDateOverride(const QString &path, qint64 dateTaken,
+                               bool hasValue, QString *errorOut) const {
+    return withDb(
+        [&path, dateTaken, hasValue](QSqlDatabase &db, QString *errorOut) {
+            QSqlQuery query(db);
+            if (!hasValue) {
+                if (!query.prepare(QStringLiteral(
+                        "DELETE FROM date_overrides WHERE path = ?"))) {
+                    if (errorOut) *errorOut = query.lastError().text();
+                    return false;
+                }
+                query.addBindValue(path);
+            } else {
+                if (!query.prepare(QStringLiteral(
+                        "INSERT OR REPLACE INTO date_overrides "
+                        "(path, date_taken) VALUES (?, ?)"))) {
+                    if (errorOut) *errorOut = query.lastError().text();
+                    return false;
+                }
+                query.addBindValue(path);
+                query.addBindValue(QVariant::fromValue<qlonglong>(dateTaken));
+            }
+            if (!query.exec()) {
+                if (errorOut) *errorOut = query.lastError().text();
+                return false;
+            }
+            return true;
+        },
+        errorOut);
+}
+
+bool Database::setRotationOverride(const QString &path, int quarterTurns,
+                                   QString *errorOut) const {
+    const int turns = ((quarterTurns % 4) + 4) % 4;
+    return withDb(
+        [&path, turns](QSqlDatabase &db, QString *errorOut) {
+            QSqlQuery query(db);
+            if (turns == 0) {
+                if (!query.prepare(QStringLiteral(
+                        "DELETE FROM rotation_overrides WHERE path = ?"))) {
+                    if (errorOut) *errorOut = query.lastError().text();
+                    return false;
+                }
+                query.addBindValue(path);
+            } else {
+                if (!query.prepare(QStringLiteral(
+                        "INSERT OR REPLACE INTO rotation_overrides "
+                        "(path, quarter_turns) VALUES (?, ?)"))) {
+                    if (errorOut) *errorOut = query.lastError().text();
+                    return false;
+                }
+                query.addBindValue(path);
+                query.addBindValue(turns);
+            }
+            if (!query.exec()) {
+                if (errorOut) *errorOut = query.lastError().text();
+                return false;
+            }
+            return true;
+        },
+        errorOut);
 }

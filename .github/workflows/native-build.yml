@@ -35,7 +35,16 @@ jobs:
 
       - name: Build debug APK
         working-directory: native/android
-        run: gradle :app:assembleDebug --no-daemon
+        run: |
+          set -o pipefail
+          gradle :app:assembleDebug --no-daemon --console=plain 2>&1 | tee /tmp/gradle.log
+
+      - name: Report Gradle errors
+        if: failure()
+        run: |
+          grep -E '^e: |error:|FAILURE:|What went wrong|> Task .* FAILED|Could not (resolve|find|download)' /tmp/gradle.log | head -60 | while IFS= read -r line; do
+            echo "::error::$line"
+          done
 
       - name: Name APK
         id: apk

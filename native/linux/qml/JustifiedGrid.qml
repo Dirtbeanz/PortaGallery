@@ -30,6 +30,8 @@ Item {
             var photo = list[i]
             var rawRatio = photo && photo.aspectRatio > 0 ? photo.aspectRatio : 1.0
             var ratio = (isFinite(rawRatio) && rawRatio > 0) ? rawRatio : 1.0
+            var turns = photo && photo.rotation ? photo.rotation : 0
+            if (turns % 2 !== 0) ratio = 1.0 / ratio
             var tileWidth = Math.max(1, Math.min(rowHeight * ratio, available))
             var spacing = current.length > 0 ? gap : 0
 

@@ -111,6 +111,7 @@ object PhotoScanner {
                                 isVideo = video,
                                 aspectRatio = aspectRatio,
                                 dateTaken = dateTaken,
+                                exifDateTaken = dateTaken,
                             )
                         )
                     } catch (_: Throwable) {

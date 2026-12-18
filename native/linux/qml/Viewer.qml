@@ -24,8 +24,17 @@ Rectangle {
     }
     readonly property bool isVideo: currentPhoto ? currentPhoto.isVideo === true : false
     readonly property bool zoomed: zoomScale > 1.01
+    readonly property int rotationTurns: currentPhoto && currentPhoto.rotation
+                                         ? currentPhoto.rotation : 0
+    readonly property bool rotatedOdd: rotationTurns % 2 !== 0
+    readonly property real zoomedWidth: flick.width * zoomScale
+    readonly property real zoomedHeight: flick.height * zoomScale
 
     signal closeRequested()
+    signal favoriteToggled(string path, bool favorite)
+    signal rotateRequested(string path, int delta)
+    signal saveNotesRequested(string path, string tagsText, string comment)
+    signal setDateRequested(string path, string dateText)
 
     function clampZoom(value) {
         return Math.max(1.0, Math.min(5.0, value))
@@ -71,10 +80,37 @@ Rectangle {
         }
     }
 
+    function openNotesDialog() {
+        if (root.currentPhoto) notesDialog.open()
+    }
+
+    function openDateDialog() {
+        if (root.currentPhoto) dateDialog.open()
+    }
+
     onCurrentIndexChanged: resetView()
+    onCurrentPhotoChanged: resetView()
+    onPhotosChanged: {
+        if (!photos || photos.length === 0) {
+            currentIndex = 0
+        } else if (currentIndex >= photos.length) {
+            currentIndex = photos.length - 1
+        } else if (currentIndex < 0) {
+            currentIndex = 0
+        }
+        resetView()
+    }
     onActiveChanged: if (!active) resetView()
 
-    Keys.onEscapePressed: root.closeRequested()
+    Keys.onEscapePressed: {
+        if (notesDialog.opened) {
+            notesDialog.close()
+        } else if (dateDialog.opened) {
+            dateDialog.close()
+        } else {
+            root.closeRequested()
+        }
+    }
     Keys.onLeftPressed: root.goTo(root.currentIndex - 1)
     Keys.onRightPressed: root.goTo(root.currentIndex + 1)
 
@@ -90,15 +126,16 @@ Rectangle {
             clip: true
             interactive: root.zoomed
             boundsBehavior: Flickable.StopAtBounds
-            contentWidth: Math.max(width, image.width)
-            contentHeight: Math.max(height, image.height)
+            contentWidth: Math.max(width, root.zoomedWidth)
+            contentHeight: Math.max(height, root.zoomedHeight)
 
             Image {
                 id: image
-                width: flick.width * root.zoomScale
-                height: flick.height * root.zoomScale
-                x: Math.max(0, (flick.contentWidth - width) / 2)
-                y: Math.max(0, (flick.contentHeight - height) / 2)
+                width: root.rotatedOdd ? root.zoomedHeight : root.zoomedWidth
+                height: root.rotatedOdd ? root.zoomedWidth : root.zoomedHeight
+                x: (flick.contentWidth - width) / 2
+                y: (flick.contentHeight - height) / 2
+                rotation: root.rotationTurns * 90
                 source: root.active && root.currentPhoto && !root.isVideo
                         ? "file://" + root.currentPhoto.path
                         : ""
@@ -164,11 +201,6 @@ Rectangle {
                     autoPlay: true
                     audioOutput: AudioOutput {
                         volume: 1.0
-                    }
-                    onPlaybackStateChanged: {
-                        if (playbackState === MediaPlayer.StoppedState) {
-                            // Keep the frame visible; controls stay usable.
-                        }
                     }
                     onErrorOccurred: function(error, errorString) {
                         root.videoError = errorString && errorString.length > 0
@@ -272,7 +304,7 @@ Rectangle {
             anchors.fill: parent
             anchors.leftMargin: 8
             anchors.rightMargin: 8
-            spacing: 8
+            spacing: 4
 
             ToolButton {
                 text: "Back"
@@ -281,6 +313,7 @@ Rectangle {
 
             Label {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 text: root.currentPhoto ? root.currentPhoto.name : ""
                 color: "white"
                 elide: Text.ElideMiddle
@@ -291,6 +324,48 @@ Rectangle {
                       ? (root.currentIndex + 1) + " / " + root.photos.length
                       : "0 / 0"
                 color: "white"
+            }
+
+            ToolButton {
+                visible: root.currentPhoto !== null
+                text: root.currentPhoto && root.currentPhoto.isFavorite === true
+                      ? "Unfav" : "Fav"
+                onClicked: {
+                    if (root.currentPhoto) {
+                        root.favoriteToggled(root.currentPhoto.path,
+                                             !(root.currentPhoto.isFavorite === true))
+                    }
+                }
+            }
+
+            ToolButton {
+                visible: root.currentPhoto !== null && !root.isVideo
+                enabled: root.currentPhoto !== null && !root.isVideo
+                text: "RotL"
+                onClicked: {
+                    if (root.currentPhoto) root.rotateRequested(root.currentPhoto.path, -1)
+                }
+            }
+
+            ToolButton {
+                visible: root.currentPhoto !== null && !root.isVideo
+                enabled: root.currentPhoto !== null && !root.isVideo
+                text: "RotR"
+                onClicked: {
+                    if (root.currentPhoto) root.rotateRequested(root.currentPhoto.path, 1)
+                }
+            }
+
+            ToolButton {
+                visible: root.currentPhoto !== null
+                text: "Notes"
+                onClicked: root.openNotesDialog()
+            }
+
+            ToolButton {
+                visible: root.currentPhoto !== null
+                text: "Date"
+                onClicked: root.openDateDialog()
             }
 
             ToolButton {
@@ -305,6 +380,89 @@ Rectangle {
                 enabled: root.photos && root.currentIndex < root.photos.length - 1
                 text: "Next"
                 onClicked: root.goTo(root.currentIndex + 1)
+            }
+        }
+    }
+
+    Dialog {
+        id: notesDialog
+        title: "Tags and comment"
+        modal: true
+        width: Math.min(root.width - 48, 480)
+        x: (root.width - width) / 2
+        y: (root.height - height) / 2
+        standardButtons: Dialog.Save | Dialog.Cancel
+
+        onAboutToShow: {
+            const photo = root.currentPhoto
+            tagsField.text = photo && photo.tags ? photo.tags.join(", ") : ""
+            commentField.text = photo && photo.comment ? photo.comment : ""
+        }
+        onAccepted: {
+            if (root.currentPhoto) {
+                root.saveNotesRequested(root.currentPhoto.path,
+                                        tagsField.text, commentField.text)
+            }
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 8
+
+            Label {
+                text: "Tags (comma separated)"
+                color: "#c0c0c8"
+            }
+            TextField {
+                id: tagsField
+                Layout.fillWidth: true
+                placeholderText: "beach, family, 2024"
+            }
+            Label {
+                text: "Comment"
+                color: "#c0c0c8"
+            }
+            TextField {
+                id: commentField
+                Layout.fillWidth: true
+                placeholderText: "Add a note about this photo..."
+            }
+        }
+    }
+
+    Dialog {
+        id: dateDialog
+        title: "Date taken"
+        modal: true
+        width: Math.min(root.width - 48, 420)
+        x: (root.width - width) / 2
+        y: (root.height - height) / 2
+        standardButtons: Dialog.Save | Dialog.Cancel
+
+        onAboutToShow: {
+            const photo = root.currentPhoto
+            dateField.text = photo && photo.dateTaken > 0
+                    ? Qt.formatDate(new Date(photo.dateTaken), "yyyy-MM-dd")
+                    : ""
+        }
+        onAccepted: {
+            if (root.currentPhoto) {
+                root.setDateRequested(root.currentPhoto.path, dateField.text)
+            }
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 8
+
+            Label {
+                text: "Date (YYYY-MM-DD). Leave empty to clear the override."
+                color: "#c0c0c8"
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            TextField {
+                id: dateField
+                Layout.fillWidth: true
+                placeholderText: "2024-06-15"
             }
         }
     }
