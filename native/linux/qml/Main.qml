@@ -47,6 +47,35 @@ ApplicationWindow {
         onAccepted: gallery.chooseLibrary(selectedFolder)
     }
 
+    Popup {
+        id: viewerPopup
+        parent: Overlay.overlay
+        x: 0
+        y: 0
+        width: parent ? parent.width : window.width
+        height: parent ? parent.height : window.height
+        modal: true
+        focus: true
+        padding: 0
+        closePolicy: Popup.NoAutoClose
+        background: Rectangle { color: "black" }
+
+        contentItem: Viewer {
+            id: viewer
+            width: viewerPopup.availableWidth
+            height: viewerPopup.availableHeight
+            active: false
+            onCloseRequested: viewerPopup.close()
+        }
+
+        onAboutToShow: {
+            viewer.active = true
+            viewer.forceActiveFocus()
+        }
+        onOpened: viewer.forceActiveFocus()
+        onAboutToHide: viewer.active = false
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -68,6 +97,13 @@ ApplicationWindow {
                 anchors.fill: parent
                 visible: gallery.photos.length > 0
                 photos: gallery.photos
+                onPhotoClicked: function(photo, index) {
+                    viewer.photos = gallery.photos
+                    viewer.currentIndex = index
+                    viewer.controlsVisible = true
+                    viewerPopup.open()
+                    viewer.forceActiveFocus()
+                }
             }
 
             ColumnLayout {

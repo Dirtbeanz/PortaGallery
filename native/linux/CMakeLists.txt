@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Quick QuickControls2 Sql Concurrent Gui)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Quick QuickControls2 Sql Concurrent Gui Multimedia)
 
 qt_standard_project_setup()
 
@@ -33,6 +33,7 @@ target_link_libraries(portagallery PRIVATE
     Qt6::Sql
     Qt6::Concurrent
     Qt6::Gui
+    Qt6::Multimedia
 )
 
 install(TARGETS portagallery

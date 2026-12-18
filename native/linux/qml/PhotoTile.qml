@@ -4,9 +4,11 @@ import QtQuick.Controls
 Rectangle {
     id: tile
     property var photo
+    property int photoIndex: -1
     property real tileWidth: 160
     property real tileHeight: 160
     property string thumbUrl: ""
+    signal clicked()
 
     width: tileWidth
     height: tileHeight
@@ -22,6 +24,15 @@ Rectangle {
     }
 
     Component.onCompleted: requestThumbnail()
+
+    TapHandler {
+        acceptedButtons: Qt.LeftButton
+        onTapped: tile.clicked()
+    }
+
+    HoverHandler {
+        cursorShape: Qt.PointingHandCursor
+    }
 
     onPhotoChanged: {
         thumbUrl = ""

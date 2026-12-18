@@ -1,6 +1,7 @@
 package com.photoalbum.photo_gallery.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -42,6 +43,7 @@ import java.io.File
 private data class GridItem(
     val photo: Photo,
     val widthPx: Float,
+    val index: Int,
 )
 
 @Composable
@@ -49,6 +51,7 @@ fun JustifiedPhotoGrid(
     photos: List<Photo>,
     viewModel: GalleryViewModel,
     modifier: Modifier = Modifier,
+    onPhotoClick: (Photo, Int) -> Unit = { _, _ -> },
 ) {
     BoxWithConstraints(modifier.fillMaxSize()) {
         val density = LocalDensity.current
@@ -81,6 +84,7 @@ fun JustifiedPhotoGrid(
                             width = with(density) { item.widthPx.toDp() },
                             height = rowHeight,
                             viewModel = viewModel,
+                            onClick = { onPhotoClick(item.photo, item.index) },
                         )
                     }
                 }
@@ -99,7 +103,7 @@ private fun buildRows(
     var current = ArrayList<GridItem>()
     var currentWidth = 0f
 
-    for (photo in photos) {
+    for ((index, photo) in photos.withIndex()) {
         val rawRatio = photo.aspectRatio
         val ratio = if (rawRatio.isFinite() && rawRatio > 0.05) rawRatio else 1.0
         val itemWidth =
@@ -111,7 +115,7 @@ private fun buildRows(
             currentWidth = 0f
         }
         currentWidth += (if (current.isEmpty()) 0f else spacing) + itemWidth
-        current.add(GridItem(photo = photo, widthPx = itemWidth))
+        current.add(GridItem(photo = photo, widthPx = itemWidth, index = index))
     }
     if (current.isNotEmpty()) rows.add(current)
     return rows
@@ -123,6 +127,7 @@ private fun PhotoTile(
     width: Dp,
     height: Dp,
     viewModel: GalleryViewModel,
+    onClick: () -> Unit,
 ) {
     val key = "${photo.path}|${photo.sizeBytes}|${photo.modifiedAt}"
     val thumbnail by produceState<File?>(
@@ -136,7 +141,8 @@ private fun PhotoTile(
         modifier = Modifier
             .size(width = width, height = height)
             .clip(RoundedCornerShape(4.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant),
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         val file = thumbnail

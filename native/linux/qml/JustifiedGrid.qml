@@ -8,6 +8,7 @@ Item {
     readonly property real gap: 4
     readonly property real hPadding: 4
     property var rows: []
+    signal photoClicked(var photo, int index)
 
     function rebuild() {
         var list = photos
@@ -38,7 +39,7 @@ Item {
                 currentWidth = 0
                 spacing = 0
             }
-            current.push({ photo: photo, width: tileWidth })
+            current.push({ photo: photo, width: tileWidth, index: i })
             currentWidth += spacing + tileWidth
         }
         if (current.length > 0) {
@@ -79,8 +80,10 @@ Item {
                         id: tile
                         required property var modelData
                         photo: modelData.photo
+                        photoIndex: modelData.index
                         tileWidth: modelData.width
                         tileHeight: rowItem.modelData.height
+                        onClicked: root.photoClicked(modelData.photo, modelData.index)
                     }
                 }
             }

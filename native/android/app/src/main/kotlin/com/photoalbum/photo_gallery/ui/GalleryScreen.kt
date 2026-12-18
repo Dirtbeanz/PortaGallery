@@ -117,9 +117,11 @@ private fun LibraryScreen(
     viewModel: GalleryViewModel,
 ) {
     var showPicker by remember { mutableStateOf(false) }
+    var viewerIndex by remember { mutableStateOf<Int?>(null) }
     val libraryPath = state.libraryPath.orEmpty()
     val folderName = File(libraryPath).name.ifEmpty { libraryPath }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         topBar = {
             TopAppBar(
@@ -213,10 +215,20 @@ private fun LibraryScreen(
                             photos = state.photos,
                             viewModel = viewModel,
                             modifier = Modifier.fillMaxSize(),
+                            onPhotoClick = { _, index -> viewerIndex = index },
                         )
                     }
                 }
             }
+        }
+    }
+        val openIndex = viewerIndex
+        if (openIndex != null && openIndex in state.photos.indices) {
+            PhotoViewerScreen(
+                photos = state.photos,
+                initialIndex = openIndex,
+                onClose = { viewerIndex = null },
+            )
         }
     }
 

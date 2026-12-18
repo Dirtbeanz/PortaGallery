@@ -1,8 +1,9 @@
 # PortaGallery Android (native)
 
-Kotlin + Jetpack Compose rewrite for Android. This is the first milestone: pick
-a library folder, scan it in the background, cache the list in SQLite, and show
-a justified thumbnail grid backed by an on-disk thumbnail cache.
+Kotlin + Jetpack Compose rewrite for Android. Current milestone: pick a library
+folder, scan it in the background, cache the list in SQLite, show a justified
+thumbnail grid backed by an on-disk thumbnail cache, and open a full-screen
+photo/video viewer from any tile.
 
 ## Requirements
 
@@ -54,15 +55,31 @@ and layout used by the Flutter app.
 - `ui/PhotoGrid.kt` — justified rows at 120dp target height, visible rows only.
 - `ui/FolderPickerDialog.kt` — volume/folder browser, all-files access prompt,
   manual path entry.
-- `ui/GalleryScreen.kt` — setup and library screens.
+- `ui/GalleryScreen.kt` — setup and library screens, opens the viewer from a
+  tile tap.
+- `ui/PhotoViewerScreen.kt` — full-screen pager, image pinch/double-tap zoom,
+  overlay bar, and Media3 video playback.
 - `MainActivity.kt` — entry point and Material 3 theme.
+
+## Viewer behavior
+
+- Swipe left/right between photos. The top bar shows `position / total` and the
+  file name. Tap an image to hide or show the bar. Back closes the viewer.
+- Images load through Coil with the disk cache disabled for originals, so large
+  files are not copied into cache. Pinch zooms from 1x to 5x and pan stays
+  clamped to the image bounds. Double-tap toggles between 1x and 2.5x. Pager
+  swiping pauses while the current image is zoomed.
+- Videos use AndroidX Media3 ExoPlayer with the default player controls. Only
+  the settled current page plays; leaving the page or closing the viewer
+  releases the player.
 
 ## Known limits in this milestone
 
-- Tap on a tile does not open a viewer yet.
-- No video playback yet; video tiles use a 1-second frame thumbnail.
 - RAW formats and HEIC on Android 8/9 show placeholders until the thumbnail
-  loaders are extended.
+  and viewer loaders are extended.
+- Video pages do not support pinch zoom; use the Media3 controls.
+- No metadata sheet, rotate, favorite, share, or delete actions in the viewer
+  yet.
 - Draft orientation/date changes are not saved back to the DB after thumbnail
   generation yet; the scan result is the source for those values.
 - No map, tags, albums, collections, trash, duplicates, import/export, or
@@ -72,6 +89,5 @@ and layout used by the Flutter app.
 
 ## Verification note
 
-The workspace used to create this milestone has no Java, Gradle, or Android
-SDK, so it was not compiled or run here. Run `gradle :app:assembleDebug` or
-Android Studio before merging.
+The Native builds workflow compiles the debug APK with Gradle 8.11.1 and
+Android SDK 36. Local runs still need Android Studio or the same tools.
