@@ -1,0 +1,9 @@
+# Native build output
+native/android/.gradle/
+native/android/.idea/
+native/android/**/build/
+native/android/local.properties
+native/linux/build/
+native/linux/.qt/
+native/linux/CMakeLists.txt.user
+*.user
