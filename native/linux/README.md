@@ -6,15 +6,19 @@ cache, and show a justified thumbnail grid with an on-disk thumbnail cache.
 
 ## Build dependencies
 
+Qt 6.4 or newer is required.
+
 Debian/Ubuntu (tested package names for Ubuntu 24.04 or newer):
 
 ```sh
-sudo apt install build-essential cmake qt6-base-dev qt6-declarative-dev \
+sudo apt install build-essential cmake \
+  qt6-base-dev qt6-base-dev-tools \
+  qt6-declarative-dev qt6-declarative-dev-tools \
   qml6-module-qtquick qml6-module-qtquick-controls \
-  qml6-module-qtquick-controls2 qml6-module-qtquick-dialogs \
-  qml6-module-qtquick-layouts qml6-module-qtquick-templates \
-  qml6-module-qtquick-window \
-  libqt6sql6-sqlite qt6-image-formats-plugins libqt6concurrent6 ffmpeg
+  qml6-module-qtquick-dialogs qml6-module-qtquick-layouts \
+  qml6-module-qtquick-templates qml6-module-qtquick-window \
+  qml6-module-qtqml-workerscript \
+  libqt6sql6-sqlite qt6-image-formats-plugins ffmpeg
 ```
 
 Arch Linux:
@@ -35,6 +39,16 @@ cmake -S native/linux -B native/linux/build -DCMAKE_BUILD_TYPE=Release
 cmake --build native/linux/build -j
 ./native/linux/build/portagallery
 ```
+
+## AppImage and release builds
+
+GitHub Actions builds a debug APK and a Linux AppImage for each release and
+attaches both files to the release. Pushes to `main`, `native-rewrite`, and
+`native-viewer` also build both files as workflow artifacts. You can start a
+build by hand from the Actions tab with **Native builds**.
+
+The Linux AppImage is built with `linuxdeploy` and bundles Qt and the QML
+modules.
 
 ## Data locations
 

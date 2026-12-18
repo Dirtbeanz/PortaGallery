@@ -63,6 +63,7 @@ come in later milestones.
 
 ## Build notes
 
-Build tools are not installed in the current workspace, so the native projects
-must be built on a machine with Android Studio / Android SDK and with Qt 6
-development packages. See `android/README.md` and `linux/README.md`.
+GitHub Actions builds a debug APK and a Linux AppImage for each release and
+attaches both files to the release. Pushes to `main`, `native-rewrite`, and
+`native-viewer` also build both files as workflow artifacts. See
+`android/README.md` and `linux/README.md` for local build steps.

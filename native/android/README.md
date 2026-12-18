@@ -22,6 +22,11 @@ gradle :app:assembleDebug
 
 The APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 
+GitHub Actions also builds a debug APK for each release and attaches it to the
+release. Pushes to `main`, `native-rewrite`, and `native-viewer` build the APK
+as a workflow artifact. You can start a build by hand from the Actions tab with
+**Native builds**.
+
 ## First run
 
 1. Tap **Choose folder**.
