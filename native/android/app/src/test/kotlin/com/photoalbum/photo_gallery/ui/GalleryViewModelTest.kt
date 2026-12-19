@@ -2,6 +2,7 @@ package com.photoalbum.photo_gallery.ui
 
 import android.app.Application
 import android.os.Looper
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
@@ -9,13 +10,18 @@ import com.photoalbum.photo_gallery.AppFiles
 import com.photoalbum.photo_gallery.TestFixtures
 import com.photoalbum.photo_gallery.data.ConfigStore
 import com.photoalbum.photo_gallery.data.db.GalleryDatabase
+import com.photoalbum.photo_gallery.data.model.PhotoItem
+import com.photoalbum.photo_gallery.data.scan.Scanner
 import com.photoalbum.photo_gallery.ui.grid.SortField
 import com.photoalbum.photo_gallery.ui.grid.SortMode
 import com.photoalbum.photo_gallery.ui.grid.SortOrder
+import com.photoalbum.photo_gallery.ui.library.GalleryTab
 import java.io.File
 import java.nio.file.Files
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -83,6 +89,20 @@ class GalleryViewModelTest {
         return vm
     }
 
+    private fun createViewModelWith(scan: (File, Boolean) -> List<PhotoItem>): GalleryViewModel {
+        val newStore = ViewModelStore()
+        store = newStore
+        val vm = ViewModelProvider(
+            newStore,
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T = GalleryViewModel(app, scan) as T
+            },
+        )[GalleryViewModel::class.java]
+        viewModel = vm
+        return vm
+    }
+
     private fun waitUntil(timeoutMs: Long = 15_000, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
@@ -97,7 +117,7 @@ class GalleryViewModelTest {
     private fun loadLibrary(vm: GalleryViewModel = createViewModel()) {
         waitUntil {
             val s = vm.state.value
-            !s.isLoading && s.configured && s.photos.size == 3
+            !s.isLoading && s.configured && !s.isRescanning
         }
     }
 
@@ -353,6 +373,165 @@ class GalleryViewModelTest {
                 db.close()
             }
         }
+    }
+
+    @Test
+    fun cachedStartupShowsCacheThenBackgroundRescanUpdates() {
+        writeLibraryFiles()
+        configure()
+        val first = createViewModel()
+        loadLibrary(first)
+        store!!.clear()
+
+        val dir = File(libDir, "2024")
+        val bPath = File(dir, "b.jpg").path
+        val seeded = database()
+        try {
+            seeded.addFavorite(bPath)
+            seeded.saveNotes(bPath, listOf("old"), "gone soon")
+        } finally {
+            seeded.close()
+        }
+        File(dir, "b.jpg").delete()
+        File(dir, "d.jpg").writeBytes(TestFixtures.jpegWithDateAndDimensions("2024:03:07 08:00:00", 200, 400))
+
+        val started = CountDownLatch(1)
+        val gate = CountDownLatch(1)
+        val vm = createViewModelWith { root, hidden ->
+            started.countDown()
+            gate.await(5, TimeUnit.SECONDS)
+            Scanner(hidden).scan(root)
+        }
+        waitUntil { started.count == 0L }
+        waitUntil {
+            val s = vm.state.value
+            !s.isLoading && s.configured && s.isRescanning && s.photos.size == 3
+        }
+        assertEquals(setOf("a.jpg", "b.jpg", "clip.mp4"), vm.state.value.photos.map { it.name }.toSet())
+
+        gate.countDown()
+        waitUntil {
+            val s = vm.state.value
+            !s.isRescanning && s.photos.size == 3 && s.photos.any { it.name == "d.jpg" }
+        }
+        assertEquals(setOf("a.jpg", "clip.mp4", "d.jpg"), vm.state.value.photos.map { it.name }.toSet())
+        val d = vm.state.value.photos.single { it.name == "d.jpg" }
+        assertEquals(0.5, d.aspectRatio, 0.001)
+        assertEquals(millis(2024, 3, 7, 8, 0), d.dateTakenMs)
+        val db = database()
+        try {
+            assertEquals(setOf("a.jpg", "clip.mp4", "d.jpg"), db.loadPhotoCache()!!.map { it.name }.toSet())
+            assertFalse(bPath in db.favoritePaths())
+            assertFalse(bPath in db.allNotes())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun searchMatchesNameTagsAndComments() {
+        writeLibraryFiles()
+        configure()
+        val dir = File(libDir, "2024")
+        val db = database()
+        try {
+            db.saveNotes(File(dir, "a.jpg").path, listOf("beach", "Family"), "Sunset at the pier")
+            db.saveNotes(File(dir, "clip.mp4").path, emptyList(), "Dog running")
+        } finally {
+            db.close()
+        }
+        val vm = createViewModel()
+        loadLibrary(vm)
+        fun names() = vm.state.value.sections.flatMap { it.photos }.map { it.name }
+        assertEquals(3, names().size)
+
+        vm.setSearchQuery("beach")
+        assertEquals(listOf("a.jpg"), names())
+        vm.setSearchQuery("FAMILY")
+        assertEquals(listOf("a.jpg"), names())
+        vm.setSearchQuery("sunset")
+        assertEquals(listOf("a.jpg"), names())
+        vm.setSearchQuery("dog")
+        assertEquals(listOf("clip.mp4"), names())
+        vm.setSearchQuery("b.jpg")
+        assertEquals(listOf("b.jpg"), names())
+        vm.setSearchQuery("zzz")
+        assertTrue(vm.state.value.sections.isEmpty())
+        vm.setSearchQuery("")
+        assertEquals(3, names().size)
+    }
+
+    @Test
+    fun favoritesTabShowsOnlyFavorites() {
+        writeLibraryFiles()
+        configure()
+        val vm = createViewModel()
+        loadLibrary(vm)
+        val b = vm.state.value.photos.single { it.name == "b.jpg" }
+        vm.toggleFavorite(b.path)
+        vm.setTab(GalleryTab.FAVORITES)
+
+        val sections = vm.state.value.sections
+        assertEquals(listOf("Favorites"), sections.map { it.header })
+        assertEquals(listOf("b.jpg"), sections.single().photos.map { it.name })
+        vm.openViewer(b)
+        assertEquals(1, vm.viewer.value!!.photos.size)
+        assertEquals(b.path, vm.viewer.value!!.photos[0].path)
+        vm.closeViewer()
+
+        vm.toggleFavorite(b.path)
+        assertTrue(vm.state.value.sections.isEmpty())
+        vm.setTab(GalleryTab.PHOTOS)
+        assertEquals(3, vm.state.value.sections.sumOf { it.photos.size })
+    }
+
+    @Test
+    fun albumsTabListsFoldersAndOpensAlbum() {
+        writeLibraryFiles()
+        File(libDir, "root.jpg").writeBytes(TestFixtures.jpegWithDateAndDimensions("2024:03:08 10:00:00", 200, 200))
+        File(libDir, "Empty Album").mkdirs()
+        File(libDir, ".hidden").mkdirs()
+        configure()
+        val vm = createViewModel()
+        loadLibrary(vm)
+
+        vm.setTab(GalleryTab.ALBUMS)
+        val albums = vm.state.value.albums
+        assertEquals(listOf("2024", "Empty Album", "Photos"), albums.map { it.name })
+        assertEquals(mapOf("2024" to 3, "Empty Album" to 0, "Photos" to 1), albums.associate { it.name to it.photoCount })
+        assertTrue(albums.single { it.name == "2024" }.coverPhotoPath.startsWith(File(libDir, "2024").path))
+        assertTrue(albums.single { it.name == "Empty Album" }.coverPhotoPath.isEmpty())
+        assertTrue(vm.state.value.sections.isEmpty())
+
+        vm.openAlbum("2024")
+        assertEquals(3, vm.state.value.sections.sumOf { it.photos.size })
+        val b = vm.state.value.photos.single { it.name == "b.jpg" }
+        vm.openViewer(b)
+        assertEquals(3, vm.viewer.value!!.photos.size)
+        assertTrue(vm.viewer.value!!.photos.all { it.album == "2024" })
+        vm.closeViewer()
+
+        vm.openAlbum("Empty Album")
+        assertTrue(vm.state.value.sections.isEmpty())
+        vm.closeAlbum()
+        assertEquals(null, vm.state.value.albumPath)
+        assertTrue(vm.state.value.sections.isEmpty())
+    }
+
+    @Test
+    fun rescanPicksUpNewFilesInBackground() {
+        writeLibraryFiles()
+        configure()
+        val vm = createViewModel()
+        loadLibrary(vm)
+        File(File(libDir, "2024"), "new.jpg")
+            .writeBytes(TestFixtures.jpegWithDateAndDimensions("2024:03:09 10:00:00", 300, 150))
+        vm.rescan()
+        waitUntil {
+            val s = vm.state.value
+            !s.isRescanning && s.photos.size == 4 && s.photos.any { it.name == "new.jpg" }
+        }
+        assertEquals(2.0, vm.state.value.photos.single { it.name == "new.jpg" }.aspectRatio, 0.001)
     }
 
     @Test

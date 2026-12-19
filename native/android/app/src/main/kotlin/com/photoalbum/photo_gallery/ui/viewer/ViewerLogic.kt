@@ -1,5 +1,6 @@
 package com.photoalbum.photo_gallery.ui.viewer
 
+import com.photoalbum.photo_gallery.data.db.PhotoNote
 import com.photoalbum.photo_gallery.data.metadata.PhotoMetadata
 import com.photoalbum.photo_gallery.data.model.PhotoItem
 import java.time.Instant
@@ -107,7 +108,12 @@ object PhotoInfo {
 
     fun formatDateTime(date: LocalDateTime): String = DATE_TIME.format(date)
 
-    fun rows(photo: PhotoItem, favorite: Boolean, meta: PhotoMetadata? = null): List<Row> {
+    fun rows(
+        photo: PhotoItem,
+        favorite: Boolean,
+        meta: PhotoMetadata? = null,
+        notes: PhotoNote? = null,
+    ): List<Row> {
         val out = mutableListOf<Row>()
         out.add(Row("Name", photo.name))
         out.add(Row("Album", photo.album.ifEmpty { "Photos" }))
@@ -138,6 +144,10 @@ object PhotoInfo {
             )
         }
         out.add(Row("Path", photo.path))
+        if (notes != null) {
+            if (notes.tags.isNotEmpty()) out.add(Row("Tags", notes.tags.joinToString(", ")))
+            if (notes.comment.isNotBlank()) out.add(Row("Comment", notes.comment))
+        }
         out.add(Row("Favorite", if (favorite) "Yes" else "No"))
         return out
     }

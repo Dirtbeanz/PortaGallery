@@ -12,15 +12,15 @@ Status note: [x] items are done on Android unless marked otherwise.
 - [x] Folder scan: extension rules, hidden, `.nomedia`, `.trash`, symlinks
 - [x] EXIF date parse (JPEG, HEIC) and video creation date
 - [ ] Modified-time fallback for files without a date
-- [ ] Date overrides
+- [x] Date overrides
 - [~] EXIF orientation and aspect ratio (JPEG header reader done; HEIC/RAW sizes pending)
 - [x] Thumbnail cache (FNV-1a key, 320 px, quality 70, atomic, max 3 jobs)
 - [x] Embedded EXIF thumbnail fast path
 - [x] Thumbnail ratio check and regeneration
 - [x] Cached thumbnail check against the original ratio and EXIF orientation
 - [ ] Android image decoder generator wired to the app (code added, not tested on a device)
-- [ ] Cached startup from SQLite, background rescan
-- [ ] Favorites and rotation overrides read at startup and kept in the grid
+- [x] Cached startup from SQLite with background rescan
+- [x] Favorites, notes, date and rotation overrides read at startup and kept in the grid
 - [ ] Android drive picker and permissions
 - [ ] Linux folder picker
 
@@ -55,11 +55,11 @@ Status note: [x] items are done on Android unless marked otherwise.
 
 ## Organizing
 
-- [ ] Favorites view
-- [ ] Folder albums view
+- [x] Favorites view
+- [x] Folder albums view (album cards, album detail, empty folders)
 - [ ] Album rename, dissolve, delete to trash
 - [ ] Virtual collections (create, add/remove, view)
-- [ ] Search (name, tags, comments)
+- [x] Search (name, tags, comments)
 - [ ] Bulk select and bulk actions
 - [ ] Trash screen (restore, empty)
 

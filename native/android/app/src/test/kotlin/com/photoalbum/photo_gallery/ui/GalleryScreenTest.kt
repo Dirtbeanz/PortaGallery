@@ -11,12 +11,15 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTextInput
 import com.photoalbum.photo_gallery.data.model.PhotoItem
 import com.photoalbum.photo_gallery.ui.grid.DateSection
 import com.photoalbum.photo_gallery.ui.grid.SortField
 import com.photoalbum.photo_gallery.ui.grid.SortMode
 import com.photoalbum.photo_gallery.ui.grid.SortOrder
 import com.photoalbum.photo_gallery.ui.grid.ZoomLevels
+import com.photoalbum.photo_gallery.ui.library.Album
+import com.photoalbum.photo_gallery.ui.library.GalleryTab
 import java.io.File
 import kotlin.math.min
 import org.junit.Assert.assertEquals
@@ -231,6 +234,145 @@ class GalleryScreenTest {
         compose.waitForIdle()
         val rotatedWidth = pxToDp(compose.onNodeWithTag(GridTestTags.TILE).fetchSemanticsNode().size.width)
         assertEquals(min((1.0 / 1.5) * rowHeight, (gridWidthDp - 4f).toDouble()).toFloat(), rotatedWidth, 1.5f)
+    }
+
+    @Test
+    fun tabClicksSendActions() {
+        val ui = mutableStateOf(state(listOf(DateSection("March 2024", listOf(photo("a.jpg")))), zoom = 1))
+        val tabs = mutableListOf<GalleryTab>()
+        compose.setContent {
+            PortaGalleryTheme {
+                GalleryContent(
+                    ui.value,
+                    emptyMap(),
+                    GalleryActions(onTab = {
+                        tabs.add(it)
+                        ui.value = ui.value.copy(tab = it)
+                    }),
+                )
+            }
+        }
+        compose.onNodeWithTag(GridTestTags.TAB_FAVORITES).performClick()
+        compose.onNodeWithTag(GridTestTags.TAB_ALBUMS).performClick()
+        compose.onNodeWithTag(GridTestTags.TAB_PHOTOS).performClick()
+        assertEquals(listOf(GalleryTab.FAVORITES, GalleryTab.ALBUMS, GalleryTab.PHOTOS), tabs)
+    }
+
+    @Test
+    fun searchFieldSendsQueryAndCloseClearsIt() {
+        val ui = mutableStateOf(state(listOf(DateSection("March 2024", listOf(photo("beach.jpg")))), zoom = 1))
+        val queries = mutableListOf<String>()
+        compose.setContent {
+            PortaGalleryTheme {
+                GalleryContent(
+                    ui.value,
+                    emptyMap(),
+                    GalleryActions(onSearchQuery = {
+                        queries.add(it)
+                        ui.value = ui.value.copy(searchQuery = it)
+                    }),
+                )
+            }
+        }
+        compose.onNodeWithTag(GridTestTags.SEARCH_FIELD).assertDoesNotExist()
+        compose.onNodeWithTag(GridTestTags.SEARCH).performClick()
+        compose.onNodeWithTag(GridTestTags.SEARCH_FIELD).assertIsDisplayed()
+        compose.onNodeWithTag(GridTestTags.SEARCH_FIELD).performTextInput("beach")
+        assertTrue(queries.isNotEmpty())
+        assertEquals("beach", queries.last())
+        compose.onNodeWithTag(GridTestTags.SEARCH).performClick()
+        compose.onNodeWithTag(GridTestTags.SEARCH_FIELD).assertDoesNotExist()
+        assertEquals("", queries.last())
+    }
+
+    @Test
+    fun favoritesAndSearchEmptyStates() {
+        val ui = mutableStateOf(
+            GalleryUiState(isLoading = false, configured = true, tab = GalleryTab.FAVORITES),
+        )
+        compose.setContent {
+            PortaGalleryTheme {
+                GalleryContent(ui.value, emptyMap(), GalleryActions())
+            }
+        }
+        compose.onNodeWithText("No favorites yet").assertIsDisplayed()
+        compose.onNodeWithText("Tap the heart icon on any photo to add it here.").assertIsDisplayed()
+
+        compose.runOnIdle { ui.value = ui.value.copy(tab = GalleryTab.PHOTOS, searchQuery = "zzz") }
+        compose.waitForIdle()
+        compose.onNodeWithText("No photos match your search").assertIsDisplayed()
+    }
+
+    @Test
+    fun albumsTabShowsCardsAndOpensAlbum() {
+        val albums = listOf(
+            Album(name = "2024", path = "2024", coverPhotoPath = "/fixture/a.jpg", photoCount = 3),
+            Album(name = "Empty", path = "Empty", coverPhotoPath = "", photoCount = 0),
+        )
+        val opened = mutableListOf<String>()
+        compose.setContent {
+            PortaGalleryTheme {
+                GalleryContent(
+                    GalleryUiState(isLoading = false, configured = true, tab = GalleryTab.ALBUMS, albums = albums),
+                    emptyMap(),
+                    GalleryActions(onAlbumClick = { opened.add(it) }),
+                )
+            }
+        }
+        compose.onNodeWithText("2024").assertIsDisplayed()
+        compose.onNodeWithText("3 photos").assertIsDisplayed()
+        compose.onNodeWithText("Empty").assertIsDisplayed()
+        compose.onAllNodesWithTag(GridTestTags.ALBUM_CARD)[0].performClick()
+        assertEquals(listOf("2024"), opened)
+    }
+
+    @Test
+    fun albumDetailShowsGridAndBackButton() {
+        val p = photo("a.jpg")
+        val ui = mutableStateOf(
+            GalleryUiState(
+                isLoading = false,
+                configured = true,
+                tab = GalleryTab.ALBUMS,
+                albumPath = "2024",
+                photos = listOf(p),
+                sections = listOf(DateSection("March 2024", listOf(p))),
+            ),
+        )
+        var closed = 0
+        var clicked: PhotoItem? = null
+        compose.setContent {
+            PortaGalleryTheme {
+                GalleryContent(
+                    ui.value,
+                    emptyMap(),
+                    GalleryActions(onCloseAlbum = { closed++ }, onPhotoClick = { clicked = it }),
+                )
+            }
+        }
+        compose.onNodeWithText("2024").assertIsDisplayed()
+        compose.onNodeWithTag(GridTestTags.TAB_PHOTOS).assertDoesNotExist()
+        compose.onNodeWithTag(GridTestTags.TILE).performClick()
+        assertEquals(p, clicked)
+        compose.onNodeWithTag(GridTestTags.BACK).performClick()
+        assertEquals(1, closed)
+    }
+
+    @Test
+    fun rescanButtonAndProgress() {
+        val ui = mutableStateOf(GalleryUiState(isLoading = false, configured = true, isRescanning = true))
+        var rescans = 0
+        compose.setContent {
+            PortaGalleryTheme {
+                GalleryContent(ui.value, emptyMap(), GalleryActions(onRescan = { rescans++ }))
+            }
+        }
+        compose.onNodeWithTag(GridTestTags.RESCAN_PROGRESS).assertExists()
+        compose.onNodeWithTag(GridTestTags.RESCAN).performClick()
+        assertEquals(1, rescans)
+        compose.runOnIdle { ui.value = ui.value.copy(isRescanning = false) }
+        compose.waitForIdle()
+        compose.onNodeWithTag(GridTestTags.RESCAN_PROGRESS).assertDoesNotExist()
     }
 
     @Test

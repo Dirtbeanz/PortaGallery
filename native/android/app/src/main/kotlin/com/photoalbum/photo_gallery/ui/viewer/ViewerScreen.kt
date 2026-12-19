@@ -243,7 +243,7 @@ internal fun ViewerContent(
                         .verticalScroll(rememberScrollState())
                         .padding(12.dp),
                 ) {
-                    for (row in PhotoInfo.rows(current, favorite, metadata)) {
+                    for (row in PhotoInfo.rows(current, favorite, metadata, state.notes[current.path])) {
                         if (row.label == "Date taken") {
                             Row(
                                 modifier = Modifier.padding(vertical = 2.dp),

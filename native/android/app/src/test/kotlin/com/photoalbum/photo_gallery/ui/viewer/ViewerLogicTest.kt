@@ -1,5 +1,6 @@
 package com.photoalbum.photo_gallery.ui.viewer
 
+import com.photoalbum.photo_gallery.data.db.PhotoNote
 import com.photoalbum.photo_gallery.data.metadata.PhotoMetadata
 import com.photoalbum.photo_gallery.data.model.PhotoItem
 import java.time.LocalDate
@@ -148,6 +149,17 @@ class ViewerLogicTest {
         assertEquals("48.85660, 2.35220", map["Location"])
         assertEquals("/lib/a.jpg", map["Path"])
         assertEquals("Yes", map["Favorite"])
+
+        val withNotes = PhotoInfo.rows(
+            photo(),
+            favorite = false,
+            notes = PhotoNote(tags = listOf("beach", "Family"), comment = "Sunset at the pier"),
+        ).associate { it.label to it.value }
+        assertEquals("beach, Family", withNotes["Tags"])
+        assertEquals("Sunset at the pier", withNotes["Comment"])
+        val noNotes = PhotoInfo.rows(photo(), favorite = false, notes = PhotoNote(emptyList(), "")).associate { it.label to it.value }
+        assertFalse("Tags" in noNotes)
+        assertFalse("Comment" in noNotes)
 
         val videoRows = PhotoInfo.rows(photo("clip.mp4", video = true), favorite = false, meta = PhotoMetadata())
             .associate { it.label to it.value }

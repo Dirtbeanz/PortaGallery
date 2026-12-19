@@ -5,11 +5,14 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,16 +21,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -55,10 +65,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.photoalbum.photo_gallery.AppFiles
 import com.photoalbum.photo_gallery.data.model.PhotoItem
 import com.photoalbum.photo_gallery.ui.grid.GridAnchor
-import com.photoalbum.photo_gallery.ui.grid.GridLayout
 import com.photoalbum.photo_gallery.ui.grid.GridRow
 import com.photoalbum.photo_gallery.ui.grid.JustifiedLayout
 import com.photoalbum.photo_gallery.ui.grid.SortField
@@ -67,6 +75,9 @@ import com.photoalbum.photo_gallery.ui.grid.SortOrder
 import com.photoalbum.photo_gallery.ui.grid.VisibleItemsPlanner
 import com.photoalbum.photo_gallery.ui.grid.ZoomAnchor
 import com.photoalbum.photo_gallery.ui.grid.ZoomLevels
+import com.photoalbum.photo_gallery.ui.library.Album
+import com.photoalbum.photo_gallery.ui.library.AlbumBuilder
+import com.photoalbum.photo_gallery.ui.library.GalleryTab
 import com.photoalbum.photo_gallery.ui.viewer.ViewerActions
 import com.photoalbum.photo_gallery.ui.viewer.ViewerContent
 import com.photoalbum.photo_gallery.ui.viewer.ViewerRotation
@@ -85,6 +96,16 @@ internal object GridTestTags {
     const val SORT = "sort-menu"
     const val INDICATOR = "date-indicator"
     const val EMPTY = "empty-state"
+    const val SEARCH = "search-toggle"
+    const val SEARCH_FIELD = "search-field"
+    const val RESCAN = "rescan"
+    const val RESCAN_PROGRESS = "rescan-progress"
+    const val BACK = "back"
+    const val TAB_PHOTOS = "tab-photos"
+    const val TAB_ALBUMS = "tab-albums"
+    const val TAB_FAVORITES = "tab-favorites"
+    const val ALBUM_GRID = "album-grid"
+    const val ALBUM_CARD = "album-card"
 }
 
 /** Callbacks the grid screen sends up. Keeps the UI testable without a ViewModel. */
@@ -93,6 +114,11 @@ data class GalleryActions(
     val onZoom: (Int) -> Unit = {},
     val onVisiblePhotos: (List<PhotoItem>) -> Unit = {},
     val onPhotoClick: (PhotoItem) -> Unit = {},
+    val onTab: (GalleryTab) -> Unit = {},
+    val onSearchQuery: (String) -> Unit = {},
+    val onAlbumClick: (String) -> Unit = {},
+    val onCloseAlbum: () -> Unit = {},
+    val onRescan: () -> Unit = {},
 )
 
 @Composable
@@ -131,6 +157,11 @@ fun GalleryScreen(viewModel: GalleryViewModel = viewModel()) {
                 onZoom = viewModel::setZoom,
                 onVisiblePhotos = viewModel::onVisiblePhotos,
                 onPhotoClick = viewModel::openViewer,
+                onTab = viewModel::setTab,
+                onSearchQuery = viewModel::setSearchQuery,
+                onAlbumClick = viewModel::openAlbum,
+                onCloseAlbum = viewModel::closeAlbum,
+                onRescan = viewModel::rescan,
             ),
         )
     }
@@ -144,26 +175,129 @@ internal fun GalleryContent(
     actions: GalleryActions,
     modifier: Modifier = Modifier,
 ) {
+    // Reopen the search field when the screen returns with an active query.
+    var searchOpen by remember { mutableStateOf(state.searchQuery.isNotEmpty()) }
+    val albumPath = state.albumPath
+
     Scaffold(
         modifier = modifier,
         topBar = {
             TopAppBar(
-                title = { Text(AppFiles.APP_NAME) },
+                navigationIcon = {
+                    if (albumPath != null) {
+                        TextButton(
+                            onClick = actions.onCloseAlbum,
+                            modifier = Modifier.testTag(GridTestTags.BACK),
+                        ) {
+                            Text("←", color = MaterialTheme.colorScheme.onSurface, fontSize = 20.sp)
+                        }
+                    }
+                },
+                title = {
+                    when {
+                        albumPath != null -> Text(AlbumBuilder.title(albumPath))
+                        state.tab == GalleryTab.PHOTOS && searchOpen -> TextField(
+                            value = state.searchQuery,
+                            onValueChange = actions.onSearchQuery,
+                            placeholder = { Text("Search photos...") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag(GridTestTags.SEARCH_FIELD),
+                        )
+                        else -> Text(state.tab.label)
+                    }
+                },
                 actions = {
-                    SortMenu(state.sortMode, actions.onSort)
+                    if (state.tab == GalleryTab.PHOTOS) {
+                        TextButton(
+                            onClick = {
+                                if (searchOpen) {
+                                    searchOpen = false
+                                    actions.onSearchQuery("")
+                                } else {
+                                    searchOpen = true
+                                }
+                            },
+                            modifier = Modifier.testTag(GridTestTags.SEARCH),
+                        ) {
+                            Text(
+                                text = if (searchOpen) "Close" else "Search",
+                                color = MaterialTheme.colorScheme.primary,
+                                fontSize = 13.sp,
+                            )
+                        }
+                    }
+                    if (albumPath != null || state.tab != GalleryTab.ALBUMS) {
+                        SortMenu(state.sortMode, actions.onSort)
+                    }
+                    TextButton(onClick = actions.onRescan, modifier = Modifier.testTag(GridTestTags.RESCAN)) {
+                        Text("↻", color = MaterialTheme.colorScheme.primary, fontSize = 18.sp)
+                    }
                 },
             )
         },
-    ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
-            if (state.sections.isEmpty()) {
-                Text(
-                    text = if (state.isLoading) "Loading…" else "No photos here yet",
-                    modifier = Modifier.align(Alignment.Center).testTag(GridTestTags.EMPTY),
-                )
-            } else {
-                GalleryGrid(state, thumbnails, actions)
+        bottomBar = {
+            if (albumPath == null) {
+                NavigationBar {
+                    for (tab in GalleryTab.values()) {
+                        NavigationBarItem(
+                            selected = state.tab == tab,
+                            onClick = { actions.onTab(tab) },
+                            icon = { Text(tab.glyph, fontSize = 18.sp) },
+                            label = { Text(tab.label, fontSize = 12.sp) },
+                            modifier = Modifier.testTag(
+                                when (tab) {
+                                    GalleryTab.PHOTOS -> GridTestTags.TAB_PHOTOS
+                                    GalleryTab.ALBUMS -> GridTestTags.TAB_ALBUMS
+                                    GalleryTab.FAVORITES -> GridTestTags.TAB_FAVORITES
+                                },
+                            ),
+                        )
+                    }
+                }
             }
+        },
+    ) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            if (state.isRescanning) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().testTag(GridTestTags.RESCAN_PROGRESS),
+                )
+            }
+            Box(Modifier.fillMaxSize()) {
+                if (state.tab == GalleryTab.ALBUMS && albumPath == null) {
+                    AlbumsGrid(state.albums, thumbnails, actions.onAlbumClick)
+                } else if (state.sections.isEmpty()) {
+                    EmptyState(state)
+                } else {
+                    GalleryGrid(state, thumbnails, actions)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyState(state: GalleryUiState) {
+    val text = when {
+        state.tab == GalleryTab.ALBUMS -> "This album is empty"
+        state.tab == GalleryTab.FAVORITES -> "No favorites yet"
+        state.searchQuery.isNotBlank() -> "No photos match your search"
+        state.isLoading -> "Loading…"
+        else -> "No photos here yet"
+    }
+    Column(
+        modifier = Modifier.fillMaxSize().testTag(GridTestTags.EMPTY),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(text)
+        if (state.tab == GalleryTab.FAVORITES) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Tap the heart icon on any photo to add it here.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.sp,
+            )
         }
     }
 }
@@ -188,6 +322,93 @@ private fun SortMenu(sortMode: SortMode, onSort: (SortMode) -> Unit) {
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AlbumsGrid(
+    albums: List<Album>,
+    thumbnails: Map<String, File>,
+    onAlbumClick: (String) -> Unit,
+) {
+    if (albums.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("No albums found", modifier = Modifier.testTag(GridTestTags.EMPTY))
+        }
+        return
+    }
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(minSize = 140.dp),
+        modifier = Modifier.fillMaxSize().testTag(GridTestTags.ALBUM_GRID),
+        contentPadding = PaddingValues(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items(albums, key = { it.path }) { album ->
+            AlbumCard(album, thumbnails[album.coverPhotoPath], onClick = { onAlbumClick(album.path) })
+        }
+    }
+}
+
+@Composable
+private fun AlbumCard(album: Album, coverThumbnail: File?, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .aspectRatio(0.85f)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF333333))
+            .clickable(onClick = onClick)
+            .testTag(GridTestTags.ALBUM_CARD),
+    ) {
+        if (coverThumbnail != null) {
+            val bitmap by produceState<ImageBitmap?>(initialValue = null, coverThumbnail.path) {
+                value = withContext(Dispatchers.IO) {
+                    try {
+                        BitmapFactory.decodeFile(coverThumbnail.path)?.asImageBitmap()
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            }
+            val image = bitmap
+            if (image != null) {
+                Image(
+                    bitmap = image,
+                    contentDescription = album.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        } else {
+            Text(
+                text = "▤",
+                modifier = Modifier.align(Alignment.Center),
+                color = Color.White.copy(alpha = 0.5f),
+                fontSize = 40.sp,
+            )
+        }
+        Column(
+            modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth()
+                .background(Color(0x99000000)).padding(8.dp),
+        ) {
+            Text(
+                text = AlbumBuilder.title(album.path),
+                color = Color.White,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = when (album.photoCount) {
+                    0 -> "Empty"
+                    1 -> "1 photo"
+                    else -> "${album.photoCount} photos"
+                },
+                color = Color.White.copy(alpha = 0.7f),
+                fontSize = 11.sp,
+            )
         }
     }
 }
