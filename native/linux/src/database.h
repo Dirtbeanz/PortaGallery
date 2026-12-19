@@ -61,6 +61,7 @@ public:
 
     // Notes
     bool saveNotes(const QString &path, const QStringList &tags, const QString &comment);
+    bool removeNotes(const QString &path);
     QMap<QString, PhotoNotes> allNotes() const;
 
     // Virtual albums (collections)

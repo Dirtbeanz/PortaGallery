@@ -10,6 +10,8 @@ private slots:
     void emptyViewerIgnoresNavigation();
     void zoomStepsAndClamps();
     void rotationNormalizes();
+    void editsParseTags();
+    void editsConvertLocalDates();
 };
 
 void TestViewerState::navigationWrapsAndClamps()
@@ -89,6 +91,25 @@ void TestViewerState::rotationNormalizes()
     QCOMPARE(state.rotationTurns(), 1);
     state.setRotationTurns(-1);
     QCOMPARE(state.rotationTurns(), 3);
+}
+
+void TestViewerState::editsParseTags()
+{
+    QCOMPARE(ViewerEdits::parseTags(QStringLiteral(" beach , ,summer, beach ")),
+             QStringList({"beach", "summer"}));
+    QCOMPARE(ViewerEdits::parseTags(QStringLiteral("family,2024")),
+             QStringList({"family", "2024"}));
+    QVERIFY(ViewerEdits::parseTags(QStringLiteral(" , , ")).isEmpty());
+    QVERIFY(ViewerEdits::parseTags(QString()).isEmpty());
+}
+
+void TestViewerState::editsConvertLocalDates()
+{
+    const QDate date(2024, 2, 29);
+    const qint64 ms = ViewerEdits::startOfDayMs(date);
+    QCOMPARE(ViewerEdits::dateFromMs(ms), date);
+    QCOMPARE(QDateTime::fromMSecsSinceEpoch(ms).time(), QTime(0, 0));
+    QCOMPARE(ViewerEdits::dateFromMs(ms + 12 * 3600 * 1000), date);
 }
 
 QTEST_MAIN(TestViewerState)

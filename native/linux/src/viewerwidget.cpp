@@ -3,14 +3,19 @@
 #include "libraryops.h"
 #include "photoinfo.h"
 
+#include <QDateEdit>
 #include <QDateTime>
+#include <QDialogButtonBox>
+#include <QFormLayout>
 #include <QHBoxLayout>
 #include <QImageReader>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTransform>
 #include <QVBoxLayout>
@@ -176,6 +181,7 @@ ViewerDialog::ViewerDialog(QVector<PhotoItem> items, int startIndex, const QStri
         for (const QString &path : m_db->favoritePaths())
             m_favorites.insert(path);
         m_dateOverrides = m_db->dateOverrides();
+        m_notes = m_db->allNotes();
     }
 
     auto *root = new QVBoxLayout(this);
@@ -215,15 +221,25 @@ ViewerDialog::ViewerDialog(QVector<PhotoItem> items, int startIndex, const QStri
     auto *body = new QHBoxLayout();
     m_view = new ImageView(this);
     body->addWidget(m_view, 1);
-    m_info = new QLabel(this);
+    auto *infoPanel = new QWidget(this);
+    infoPanel->setMinimumWidth(260);
+    infoPanel->setMaximumWidth(300);
+    auto *infoLayout = new QVBoxLayout(infoPanel);
+    infoLayout->setContentsMargins(8, 8, 8, 8);
+    m_info = new QLabel(infoPanel);
     m_info->setTextFormat(Qt::RichText);
     m_info->setWordWrap(true);
     m_info->setAlignment(Qt::AlignTop | Qt::AlignLeft);
     m_info->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    m_info->setMinimumWidth(260);
-    m_info->setMaximumWidth(300);
-    m_info->setStyleSheet(QStringLiteral("padding: 8px;"));
-    body->addWidget(m_info);
+    infoLayout->addWidget(m_info, 1);
+    m_editDateButton = new QPushButton(QStringLiteral("Edit Date..."), infoPanel);
+    m_clearDateButton = new QPushButton(QStringLiteral("Clear Date"), infoPanel);
+    m_editNotesButton = new QPushButton(QStringLiteral("Edit Tags && Comment..."), infoPanel);
+    for (QPushButton *button : {m_editDateButton, m_clearDateButton, m_editNotesButton}) {
+        button->setFocusPolicy(Qt::NoFocus);
+        infoLayout->addWidget(button);
+    }
+    body->addWidget(infoPanel);
     root->addLayout(body, 1);
 
     auto *hint = new QLabel(QStringLiteral(
@@ -238,6 +254,9 @@ ViewerDialog::ViewerDialog(QVector<PhotoItem> items, int startIndex, const QStri
     connect(rotateLeft, &QPushButton::clicked, this, [this] { rotate(-1); });
     connect(rotateRight, &QPushButton::clicked, this, [this] { rotate(1); });
     connect(m_favoriteButton, &QPushButton::clicked, this, &ViewerDialog::toggleFavorite);
+    connect(m_editDateButton, &QPushButton::clicked, this, &ViewerDialog::editDate);
+    connect(m_clearDateButton, &QPushButton::clicked, this, &ViewerDialog::clearDate);
+    connect(m_editNotesButton, &QPushButton::clicked, this, &ViewerDialog::editNotes);
     connect(trash, &QPushButton::clicked, this, &ViewerDialog::trashCurrent);
     connect(close, &QPushButton::clicked, this, &QDialog::accept);
     connect(m_view, &ImageView::zoomStepRequested, this, [this](int direction) {
@@ -298,6 +317,7 @@ void ViewerDialog::updateButtons()
     const PhotoItem &item = m_items[m_state.index()];
     const bool favorite = m_favorites.contains(item.path);
     m_favoriteButton->setText(favorite ? QStringLiteral("★ Favorite") : QStringLiteral("☆ Favorite"));
+    m_clearDateButton->setVisible(m_dateOverrides.contains(item.path));
 }
 
 QString ViewerDialog::buildInfoHtml() const
@@ -329,6 +349,13 @@ QString ViewerDialog::buildInfoHtml() const
     if (meta.gpsLatitude && meta.gpsLongitude) {
         out += infoLine(QStringLiteral("Location"),
                         QStringLiteral("%1, %2").arg(*meta.gpsLatitude, 0, 'f', 5).arg(*meta.gpsLongitude, 0, 'f', 5));
+    }
+    const auto notes = m_notes.constFind(item.path);
+    if (notes != m_notes.constEnd()) {
+        if (!notes->tags.isEmpty())
+            out += infoLine(QStringLiteral("Tags"), notes->tags.join(QStringLiteral(", ")));
+        if (!notes->comment.isEmpty())
+            out += infoLine(QStringLiteral("Comment"), notes->comment);
     }
     out += infoLine(QStringLiteral("Rotate"), QStringLiteral("%1°").arg(turns * 90));
     out += infoLine(QStringLiteral("Favorite"), m_favorites.contains(item.path) ? QStringLiteral("Yes") : QStringLiteral("No"));
@@ -388,6 +415,108 @@ void ViewerDialog::toggleFavorite()
     updateButtons();
 }
 
+void ViewerDialog::editDate()
+{
+    if (m_items.isEmpty())
+        return;
+    const PhotoItem &item = m_items[m_state.index()];
+    const auto overrideDate = m_dateOverrides.constFind(item.path);
+    qint64 initial = item.modifiedAtMs;
+    if (overrideDate != m_dateOverrides.constEnd()) {
+        initial = *overrideDate;
+    } else {
+        const PhotoMetadata meta = PhotoInfo::read(item.path);
+        if (meta.dateTakenMs)
+            initial = *meta.dateTakenMs;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("Edit Date"));
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *form = new QFormLayout();
+    auto *dateEdit = new QDateEdit(ViewerEdits::dateFromMs(initial), &dialog);
+    dateEdit->setCalendarPopup(true);
+    dateEdit->setDisplayFormat(QStringLiteral("yyyy-MM-dd"));
+    dateEdit->setDateRange(QDate(1900, 1, 1), QDate(2100, 12, 31));
+    form->addRow(QStringLiteral("Date taken:"), dateEdit);
+    layout->addLayout(form);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    const qint64 dateMs = ViewerEdits::startOfDayMs(dateEdit->date());
+    if (overrideDate != m_dateOverrides.constEnd() && *overrideDate == dateMs)
+        return;
+    m_dateOverrides.insert(item.path, dateMs);
+    if (m_db && m_db->isOpen())
+        m_db->setDateOverride(item.path, dateMs);
+    m_changed = true;
+    updateInfo();
+    updateButtons();
+}
+
+void ViewerDialog::clearDate()
+{
+    if (m_items.isEmpty())
+        return;
+    const QString path = m_items[m_state.index()].path;
+    if (!m_dateOverrides.contains(path))
+        return;
+    m_dateOverrides.remove(path);
+    if (m_db && m_db->isOpen())
+        m_db->clearDateOverride(path);
+    m_changed = true;
+    updateInfo();
+    updateButtons();
+}
+
+void ViewerDialog::editNotes()
+{
+    if (m_items.isEmpty())
+        return;
+    const PhotoItem &item = m_items[m_state.index()];
+    const PhotoNotes current = m_notes.value(item.path);
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("Tags & Comment"));
+    dialog.resize(420, 260);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *form = new QFormLayout();
+    auto *tagsEdit = new QLineEdit(current.tags.join(QStringLiteral(", ")), &dialog);
+    tagsEdit->setPlaceholderText(QStringLiteral("beach, family, 2024..."));
+    auto *commentEdit = new QPlainTextEdit(&dialog);
+    commentEdit->setPlainText(current.comment);
+    form->addRow(QStringLiteral("Tags:"), tagsEdit);
+    form->addRow(QStringLiteral("Comment:"), commentEdit);
+    layout->addLayout(form, 1);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("Save"));
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    const QStringList tags = ViewerEdits::parseTags(tagsEdit->text());
+    const QString comment = commentEdit->toPlainText().trimmed();
+    if (tags == current.tags && comment == current.comment)
+        return;
+    if (tags.isEmpty() && comment.isEmpty()) {
+        m_notes.remove(item.path);
+        if (m_db && m_db->isOpen())
+            m_db->removeNotes(item.path);
+    } else {
+        m_notes.insert(item.path, PhotoNotes{tags, comment});
+        if (m_db && m_db->isOpen())
+            m_db->saveNotes(item.path, tags, comment);
+    }
+    m_changed = true;
+    updateInfo();
+}
+
 void ViewerDialog::trashCurrent()
 {
     if (m_items.isEmpty())
@@ -411,6 +540,8 @@ void ViewerDialog::trashCurrent()
     m_changed = true;
     m_favorites.remove(item.path);
     m_rotations.remove(item.path);
+    m_dateOverrides.remove(item.path);
+    m_notes.remove(item.path);
     m_items.remove(index);
     if (m_items.isEmpty()) {
         accept();

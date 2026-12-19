@@ -249,6 +249,8 @@ void MainWindow::rescan()
 void MainWindow::onPhotosChanged(const QVector<PhotoItem> &photos)
 {
     m_items = photos;
+    if (m_db.isOpen())
+        LibraryModel::applyDateOverrides(m_items, m_db.dateOverrides());
     const int page = m_pages->currentIndex();
     if (page == 0) {
         if (m_gridMode == GridMode::All) {

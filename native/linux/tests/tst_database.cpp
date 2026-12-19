@@ -11,6 +11,8 @@ class TestDatabase : public QObject {
 private slots:
     void createsSchemaVersion9();
     void roundTripsAllData();
+    void removesNotes();
+    void trimsSpacedTagsOnRead();
     void migratesPathMetadata();
     void clearsTrash();
     void rejectsNewerVersion();
@@ -115,6 +117,35 @@ void TestDatabase::roundTripsAllData()
         QVERIFY(db.removeTrashItem("/lib/.trash/1_a.jpg"));
         QVERIFY(db.trashItems().isEmpty());
     }
+}
+
+void TestDatabase::removesNotes()
+{
+    QTemporaryDir temp;
+    const QString path = QDir(temp.path()).filePath("photo_gallery.db");
+    Database db;
+    QVERIFY(db.open(path));
+    QVERIFY(db.saveNotes("/lib/a.jpg", {"beach"}, "note"));
+    QVERIFY(db.allNotes().contains("/lib/a.jpg"));
+    QVERIFY(db.removeNotes("/lib/a.jpg"));
+    QVERIFY(db.allNotes().isEmpty());
+    QVERIFY(db.removeNotes("/lib/missing.jpg"));
+}
+
+void TestDatabase::trimsSpacedTagsOnRead()
+{
+    QTemporaryDir temp;
+    const QString path = QDir(temp.path()).filePath("photo_gallery.db");
+    Database db;
+    QVERIFY(db.open(path));
+    sqlite3 *raw = nullptr;
+    QCOMPARE(sqlite3_open(path.toUtf8().constData(), &raw), SQLITE_OK);
+    QCOMPARE(sqlite3_exec(raw, "INSERT INTO notes (path, tags, comment) VALUES ('/lib/a.jpg', ' beach , ,summer ', ' hi ')",
+                          nullptr, nullptr, nullptr), SQLITE_OK);
+    sqlite3_close(raw);
+    const auto notes = db.allNotes();
+    QCOMPARE(notes.value("/lib/a.jpg").tags, QStringList({"beach", "summer"}));
+    QCOMPARE(notes.value("/lib/a.jpg").comment, QString(" hi "));
 }
 
 void TestDatabase::migratesPathMetadata()

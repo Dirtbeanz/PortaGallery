@@ -12,11 +12,11 @@ and updates the grid. The window picks a library folder, shows a thumbnail grid
 with zoom, hidden-folder toggle, and rescan. Tabs add folder albums, virtual
 collections (create, rename, delete, add/remove photos), and a trash screen
 (restore and empty). Double-click opens the viewer: previous/next, zoom and
-pan, keyboard shortcuts, JPEG EXIF info panel, rotation, favorite, and trash.
+pan, keyboard shortcuts, JPEG EXIF info panel, rotation, favorite, date edit
+with clear, tags and comment editor, and trash.
 
-Not yet on Linux: HEIC/video dates, date edit and notes editor in viewer,
-favorites view, search, bulk actions, album rename/dissolve/delete, duplicates,
-import/export, map, video playback, AppImage.
+Not yet on Linux: HEIC/video dates, favorites view, search, bulk actions, album
+rename/dissolve/delete, duplicates, import/export, map, video playback, AppImage.
 
 ## Build and test
 

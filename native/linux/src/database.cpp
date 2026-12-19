@@ -218,6 +218,15 @@ bool Database::saveNotes(const QString &path, const QStringList &tags, const QSt
     return sqlite3_step(s.stmt) == SQLITE_DONE;
 }
 
+bool Database::removeNotes(const QString &path)
+{
+    Stmt s;
+    if (sqlite3_prepare_v2(m_db, "DELETE FROM notes WHERE path = ?", -1, &s.stmt, nullptr) != SQLITE_OK)
+        return false;
+    sqlite3_bind_text(s.stmt, 1, path.toUtf8().constData(), -1, SQLITE_TRANSIENT);
+    return sqlite3_step(s.stmt) == SQLITE_DONE;
+}
+
 QMap<QString, PhotoNotes> Database::allNotes() const
 {
     QMap<QString, PhotoNotes> out;
@@ -226,9 +235,12 @@ QMap<QString, PhotoNotes> Database::allNotes() const
         return out;
     while (sqlite3_step(s.stmt) == SQLITE_ROW) {
         PhotoNotes n;
-        const QString tags = QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(s.stmt, 1)));
-        if (!tags.isEmpty())
-            n.tags = tags.split(',', Qt::SkipEmptyParts);
+        for (const QString &part : QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(s.stmt, 1)))
+                                          .split(QLatin1Char(','))) {
+            const QString tag = part.trimmed();
+            if (!tag.isEmpty())
+                n.tags << tag;
+        }
         n.comment = QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(s.stmt, 2)));
         out.insert(QString::fromUtf8(reinterpret_cast<const char *>(sqlite3_column_text(s.stmt, 0))), n);
     }

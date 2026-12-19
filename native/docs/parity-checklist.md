@@ -97,7 +97,7 @@ Started after Android reached parity. Engine is done and tested with CTest.
 - [x] Folder albums list and album detail view
 - [x] Virtual collections: create, rename, delete, open, add selected photos, remove photos
 - [x] Trash screen: list, restore with unique name and metadata move, empty trash
-- [ ] Viewer date edit and tags/comment editor (Linux)
+- [x] Viewer date edit and tags/comment editor (Linux)
 - [ ] Favorites view, search, bulk actions, album rename/dissolve/delete (Linux)
 - [ ] Duplicates, import/export, settings, diagnostic log, drive banner, CSV report, map (Linux)
 - [ ] Video playback (libmpv), open with system player (Linux)

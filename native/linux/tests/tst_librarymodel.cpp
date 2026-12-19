@@ -11,6 +11,7 @@ class TestLibraryModel : public QObject {
 
 private slots:
     void cacheRowsFilterAndMap();
+    void appliesDateOverrides();
     void cachedStartupShowsCacheThenRescanUpdates();
     void rescanKeepsMetadata();
 };
@@ -57,6 +58,18 @@ void TestLibraryModel::cacheRowsFilterAndMap()
     QCOMPARE(back.modifiedAt, 500);
     QCOMPARE(back.dateTaken.value_or(0), 1700000000000LL);
     QVERIFY(LibraryModel::cachedPhotosForRoot({rowA}, QString()).isEmpty());
+}
+
+void TestLibraryModel::appliesDateOverrides()
+{
+    PhotoItem a = LibraryModel::photoFromCache(cachedRow("/lib/a.jpg", "a.jpg", "", 500, false, 1.5, 100));
+    PhotoItem b = LibraryModel::photoFromCache(cachedRow("/lib/b.jpg", "b.jpg", "", 600));
+    QVector<PhotoItem> photos{a, b};
+    LibraryModel::applyDateOverrides(photos, {{"/lib/a.jpg", 900}});
+    QCOMPARE(photos[0].dateTakenMs.value_or(0), 900);
+    QVERIFY(!photos[1].dateTakenMs.has_value());
+    LibraryModel::applyDateOverrides(photos, {});
+    QCOMPARE(photos[0].dateTakenMs.value_or(0), 900);
 }
 
 void TestLibraryModel::cachedStartupShowsCacheThenRescanUpdates()

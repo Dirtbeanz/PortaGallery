@@ -32,6 +32,8 @@ public:
     static CachedPhoto cachedFromPhoto(const PhotoItem &item);
     /** Cached rows under [root], sorted like the scanner (modified desc, path). */
     static QVector<PhotoItem> cachedPhotosForRoot(const QVector<CachedPhoto> &rows, const QString &root);
+    /** Replace the date taken of each photo that has an override. */
+    static void applyDateOverrides(QVector<PhotoItem> &photos, const QMap<QString, qint64> &overrides);
 
 signals:
     void photosChanged(const QVector<PhotoItem> &photos);

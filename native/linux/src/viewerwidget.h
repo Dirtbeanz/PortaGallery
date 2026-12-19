@@ -69,6 +69,9 @@ private:
     void rotate(int delta);
     void toggleFavorite();
     void trashCurrent();
+    void editDate();
+    void clearDate();
+    void editNotes();
     QString buildInfoHtml() const;
 
     QVector<PhotoItem> m_items;
@@ -78,11 +81,15 @@ private:
     QMap<QString, int> m_rotations;
     QSet<QString> m_favorites;
     QMap<QString, qint64> m_dateOverrides;
+    QMap<QString, PhotoNotes> m_notes;
 
     ImageView *m_view = nullptr;
     QLabel *m_info = nullptr;
     QLabel *m_counter = nullptr;
     QLabel *m_zoomLabel = nullptr;
     QPushButton *m_favoriteButton = nullptr;
+    QPushButton *m_editDateButton = nullptr;
+    QPushButton *m_clearDateButton = nullptr;
+    QPushButton *m_editNotesButton = nullptr;
     bool m_changed = false;
 };

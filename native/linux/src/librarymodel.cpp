@@ -80,6 +80,15 @@ QVector<PhotoItem> LibraryModel::cachedPhotosForRoot(const QVector<CachedPhoto> 
     return out;
 }
 
+void LibraryModel::applyDateOverrides(QVector<PhotoItem> &photos, const QMap<QString, qint64> &overrides)
+{
+    for (PhotoItem &item : photos) {
+        const auto it = overrides.constFind(item.path);
+        if (it != overrides.constEnd())
+            item.dateTakenMs = *it;
+    }
+}
+
 void LibraryModel::loadCachedAndRescan(const QString &root, bool showHidden)
 {
     QVector<PhotoItem> cached;

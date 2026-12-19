@@ -1,5 +1,6 @@
 #include "viewerstate.h"
 
+#include <QDateTime>
 #include <QtGlobal>
 
 namespace {
@@ -98,4 +99,25 @@ void ViewerState::rotateRight()
 int ViewerState::normalizeQuarterTurns(int turns)
 {
     return ((turns % 4) + 4) % 4;
+}
+
+QStringList ViewerEdits::parseTags(const QString &input)
+{
+    QStringList tags;
+    for (const QString &part : input.split(QLatin1Char(','))) {
+        const QString tag = part.trimmed();
+        if (!tag.isEmpty() && !tags.contains(tag))
+            tags << tag;
+    }
+    return tags;
+}
+
+qint64 ViewerEdits::startOfDayMs(const QDate &date)
+{
+    return date.startOfDay().toMSecsSinceEpoch();
+}
+
+QDate ViewerEdits::dateFromMs(qint64 ms)
+{
+    return QDateTime::fromMSecsSinceEpoch(ms).date();
 }

@@ -1,6 +1,15 @@
 #pragma once
 
+#include <QDate>
+#include <QStringList>
 #include <QVector>
+
+/** Pure viewer edit helpers: tag parsing and local date conversion. */
+namespace ViewerEdits {
+QStringList parseTags(const QString &input);
+qint64 startOfDayMs(const QDate &date);
+QDate dateFromMs(qint64 ms);
+} // namespace ViewerEdits
 
 /** Pure viewer state: current photo, zoom level, and rotation. */
 class ViewerState {
