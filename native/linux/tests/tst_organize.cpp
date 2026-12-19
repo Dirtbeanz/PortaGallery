@@ -19,6 +19,8 @@ private slots:
     void buildsSortedAlbumsWithCounts();
     void albumPhotosMatchFolder();
     void collectionPhotosKeepLibraryOrder();
+    void searchMatchesNameTagsAndComments();
+    void favoritesKeepLibraryOrder();
 };
 
 void TestOrganize::buildsSortedAlbumsWithCounts()
@@ -75,6 +77,42 @@ void TestOrganize::collectionPhotosKeepLibraryOrder()
     QCOMPARE(result[0].name, QString("a.jpg"));
     QCOMPARE(result[1].name, QString("c.jpg"));
     QVERIFY(Organize::collectionPhotos(photos, {}).isEmpty());
+}
+
+void TestOrganize::searchMatchesNameTagsAndComments()
+{
+    const PhotoItem a = photo("/lib/Beach.jpg", "");
+    const PhotoItem b = photo("/lib/b.jpg", "");
+    const QMap<QString, PhotoNotes> notes = {
+        {"/lib/b.jpg", PhotoNotes{{"Family", "2024"}, "Sunset at the pier"}},
+    };
+    const QVector<PhotoItem> all = {a, b};
+    const auto names = [](const QVector<PhotoItem> &items) {
+        QStringList out;
+        for (const PhotoItem &item : items)
+            out << item.name;
+        return out;
+    };
+    QCOMPARE(names(Organize::searchPhotos(all, notes, "beach")), QStringList{"Beach.jpg"});
+    QCOMPARE(names(Organize::searchPhotos(all, notes, "FAMILY")), QStringList{"b.jpg"});
+    QCOMPARE(names(Organize::searchPhotos(all, notes, "sunset")), QStringList{"b.jpg"});
+    QCOMPARE(names(Organize::searchPhotos(all, notes, "  pier ")), QStringList{"b.jpg"});
+    QVERIFY(Organize::searchPhotos(all, notes, "zzz").isEmpty());
+    QCOMPARE(names(Organize::searchPhotos(all, notes, "   ")), QStringList({"Beach.jpg", "b.jpg"}));
+    QCOMPARE(names(Organize::searchPhotos({a}, {}, "")), QStringList{"Beach.jpg"});
+    QVERIFY(Organize::searchPhotos({a}, {}, "b.jpg").isEmpty());
+}
+
+void TestOrganize::favoritesKeepLibraryOrder()
+{
+    const PhotoItem a = photo("/lib/a.jpg", "");
+    const PhotoItem b = photo("/lib/b.jpg", "");
+    const PhotoItem c = photo("/lib/c.jpg", "");
+    const QVector<PhotoItem> result = Organize::favoritePhotos({a, b, c}, {"/lib/c.jpg", "/lib/a.jpg"});
+    QCOMPARE(result.size(), 2);
+    QCOMPARE(result[0].name, QString("a.jpg"));
+    QCOMPARE(result[1].name, QString("c.jpg"));
+    QVERIFY(Organize::favoritePhotos({a, b, c}, {}).isEmpty());
 }
 
 QTEST_MAIN(TestOrganize)

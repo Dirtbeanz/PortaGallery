@@ -61,4 +61,38 @@ QVector<PhotoItem> collectionPhotos(const QVector<PhotoItem> &photos, const QStr
     return out;
 }
 
+QVector<PhotoItem> searchPhotos(const QVector<PhotoItem> &photos, const QMap<QString, PhotoNotes> &notes,
+                                const QString &query)
+{
+    const QString q = query.trimmed();
+    if (q.isEmpty())
+        return photos;
+    QVector<PhotoItem> out;
+    for (const PhotoItem &photo : photos) {
+        if (photo.name.contains(q, Qt::CaseInsensitive)) {
+            out.push_back(photo);
+            continue;
+        }
+        const auto it = notes.constFind(photo.path);
+        if (it == notes.constEnd())
+            continue;
+        if (it->comment.contains(q, Qt::CaseInsensitive))
+            out.push_back(photo);
+        else if (std::any_of(it->tags.begin(), it->tags.end(),
+                             [&q](const QString &tag) { return tag.contains(q, Qt::CaseInsensitive); }))
+            out.push_back(photo);
+    }
+    return out;
+}
+
+QVector<PhotoItem> favoritePhotos(const QVector<PhotoItem> &photos, const QSet<QString> &favoritePaths)
+{
+    QVector<PhotoItem> out;
+    for (const PhotoItem &photo : photos) {
+        if (favoritePaths.contains(photo.path))
+            out.push_back(photo);
+    }
+    return out;
+}
+
 } // namespace Organize

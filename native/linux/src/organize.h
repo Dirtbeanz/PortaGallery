@@ -1,7 +1,10 @@
 #pragma once
 
+#include "database.h"
 #include "scanner.h"
 
+#include <QMap>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -27,5 +30,12 @@ QVector<PhotoItem> albumPhotos(const QVector<PhotoItem> &photos, const QString &
 
 /** Photos in a virtual collection, in library order. */
 QVector<PhotoItem> collectionPhotos(const QVector<PhotoItem> &photos, const QStringList &itemPaths);
+
+/** Search by file name, comment, and tags (case-insensitive, trimmed). Empty query matches all. */
+QVector<PhotoItem> searchPhotos(const QVector<PhotoItem> &photos, const QMap<QString, PhotoNotes> &notes,
+                                const QString &query);
+
+/** Photos whose path is in [favoritePaths], in library order. */
+QVector<PhotoItem> favoritePhotos(const QVector<PhotoItem> &photos, const QSet<QString> &favoritePaths);
 
 } // namespace Organize

@@ -5,12 +5,14 @@
 #include "scanner.h"
 
 #include <QMainWindow>
+#include <QSet>
 #include <QThreadPool>
 #include <atomic>
 #include <memory>
 
 class LibraryModel;
 class QLabel;
+class QLineEdit;
 class QListWidget;
 class QListWidgetItem;
 class QPushButton;
@@ -18,7 +20,7 @@ class QSlider;
 class QStackedWidget;
 class QTabBar;
 
-enum class GridMode { All, Album, Collection };
+enum class GridMode { All, Album, Collection, Favorites };
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -43,9 +45,21 @@ private slots:
     void deleteCollection();
     void restoreSelectedTrash();
     void emptyTrash();
+    void onSearchChanged(const QString &text);
+    void onSelectionChanged();
+    void favoriteSelected();
+    void moveSelectedToAlbum();
+    void trashSelected();
+    void renameAlbum();
+    void dissolveAlbum();
+    void deleteAlbum();
 
 private:
     void showGrid(const QVector<PhotoItem> &photos);
+    void refreshGrid();
+    void reloadMetadata();
+    void returnToAlbums();
+    bool allSelectedFavorite() const;
     void refreshAlbumsList();
     void refreshCollectionsList();
     void refreshTrashList();
@@ -70,6 +84,13 @@ private:
     QPushButton *m_backButton = nullptr;
     QLabel *m_viewTitle = nullptr;
     QPushButton *m_contextAction = nullptr;
+    QLineEdit *m_searchEdit = nullptr;
+    QPushButton *m_favoriteSelectedButton = nullptr;
+    QPushButton *m_moveSelectedButton = nullptr;
+    QPushButton *m_trashSelectedButton = nullptr;
+    QPushButton *m_albumRenameButton = nullptr;
+    QPushButton *m_albumDissolveButton = nullptr;
+    QPushButton *m_albumDeleteButton = nullptr;
     QListWidget *m_albumList = nullptr;
     QListWidget *m_collectionList = nullptr;
     QListWidget *m_trashList = nullptr;
@@ -81,6 +102,8 @@ private:
     QThreadPool m_thumbPool;
     std::shared_ptr<std::atomic_bool> m_generation;
     QVector<PhotoItem> m_items;     ///< All library photos.
-    QVector<PhotoItem> m_displayed; ///< Photos in the grid (all, album, or collection).
+    QVector<PhotoItem> m_displayed; ///< Photos in the grid (all, album, collection, or favorites).
+    QSet<QString> m_favorites;
+    QMap<QString, PhotoNotes> m_notes;
     QString m_dbError;
 };

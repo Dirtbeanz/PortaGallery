@@ -10,13 +10,16 @@ thumbnail readers, and thumbnail cache. At startup the window loads the saved
 photo list from SQLite and shows it in the grid, then rescans in the background
 and updates the grid. The window picks a library folder, shows a thumbnail grid
 with zoom, hidden-folder toggle, and rescan. Tabs add folder albums, virtual
-collections (create, rename, delete, add/remove photos), and a trash screen
-(restore and empty). Double-click opens the viewer: previous/next, zoom and
-pan, keyboard shortcuts, JPEG EXIF info panel, rotation, favorite, date edit
-with clear, tags and comment editor, and trash.
+collections (create, rename, delete, add/remove photos), favorites, and a trash
+screen (restore and empty). Photos can be searched by name, tags, and comments.
+Selected photos can be favorited, moved to an album, or moved to the trash.
+Albums can be renamed, dissolved into the root, or deleted to the trash.
+Double-click opens the viewer: previous/next, zoom and pan, keyboard
+shortcuts, JPEG EXIF info panel, rotation, favorite, date edit with clear, tags
+and comment editor, and trash.
 
-Not yet on Linux: HEIC/video dates, favorites view, search, bulk actions, album
-rename/dissolve/delete, duplicates, import/export, map, video playback, AppImage.
+Not yet on Linux: HEIC/video dates, duplicates, import/export, map, video
+playback, AppImage.
 
 ## Build and test
 

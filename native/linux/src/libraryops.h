@@ -1,8 +1,11 @@
 #pragma once
 
 #include "database.h"
+#include "scanner.h"
 
+#include <QPair>
 #include <QString>
+#include <QVector>
 #include <functional>
 #include <optional>
 
@@ -24,5 +27,20 @@ QStringList removeTrashFiles(const QVector<TrashEntry> &items);
 
 /** Same rule as Flutter PhotoService.uniqueTargetPath. */
 QString uniqueTargetPath(const QString &dir, const QString &fileName, const QString &excludePath = {});
+
+/** Rename a folder album. False for bad names or a missing target folder. */
+bool renameAlbum(const QString &libraryRoot, const QString &albumPath, const QString &newName);
+
+/** Move files in an album folder to the library root. Returns old-to-new path pairs. */
+QVector<QPair<QString, QString>> dissolveAlbum(const QString &libraryRoot, const QString &albumPath);
+
+/** Move photos into an album folder (empty path for the root). Returns old-to-new path pairs. */
+QVector<QPair<QString, QString>> movePhotosToAlbum(const QString &libraryRoot,
+                                                   const QVector<PhotoItem> &photos,
+                                                   const QString &albumPath);
+
+/** Move all photos in an album (including nested folders) to the trash, then remove the folder. */
+QVector<TrashEntry> trashAlbum(const QString &libraryRoot, const QString &albumPath,
+                               const QVector<PhotoItem> &photos, qint64 nowMs);
 
 } // namespace LibraryOps

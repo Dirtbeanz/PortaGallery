@@ -94,6 +94,7 @@ MainWindow::MainWindow(QWidget *parent)
     m_tabs->addTab(QStringLiteral("Photos"));
     m_tabs->addTab(QStringLiteral("Albums"));
     m_tabs->addTab(QStringLiteral("Collections"));
+    m_tabs->addTab(QStringLiteral("Favorites"));
     m_tabs->addTab(QStringLiteral("Trash"));
     rootLayout->addWidget(m_tabs);
 
@@ -116,6 +117,26 @@ MainWindow::MainWindow(QWidget *parent)
     header->addStretch(1);
     header->addWidget(m_contextAction);
     gridLayout->addLayout(header);
+
+    auto *tools = new QHBoxLayout();
+    m_searchEdit = new QLineEdit(gridPage);
+    m_searchEdit->setPlaceholderText(QStringLiteral("Search photos..."));
+    m_searchEdit->setClearButtonEnabled(true);
+    m_searchEdit->setMaximumWidth(260);
+    tools->addWidget(m_searchEdit);
+    tools->addStretch(1);
+    m_favoriteSelectedButton = new QPushButton(QStringLiteral("Favorite Selected"), gridPage);
+    m_moveSelectedButton = new QPushButton(QStringLiteral("Move to Album..."), gridPage);
+    m_trashSelectedButton = new QPushButton(QStringLiteral("Delete to Trash"), gridPage);
+    m_albumRenameButton = new QPushButton(QStringLiteral("Rename Album..."), gridPage);
+    m_albumDissolveButton = new QPushButton(QStringLiteral("Dissolve Album"), gridPage);
+    m_albumDeleteButton = new QPushButton(QStringLiteral("Delete Album and Photos"), gridPage);
+    for (QPushButton *button : {m_favoriteSelectedButton, m_moveSelectedButton, m_trashSelectedButton,
+                                m_albumRenameButton, m_albumDissolveButton, m_albumDeleteButton}) {
+        button->setFocusPolicy(Qt::NoFocus);
+        tools->addWidget(button);
+    }
+    gridLayout->addLayout(tools);
 
     m_grid = new QListWidget(gridPage);
     m_grid->setViewMode(QListView::IconMode);
@@ -185,12 +206,21 @@ MainWindow::MainWindow(QWidget *parent)
             this, &MainWindow::onItemDoubleClicked);
     connect(m_backButton, &QPushButton::clicked, this, &MainWindow::onBack);
     connect(m_contextAction, &QPushButton::clicked, this, &MainWindow::onContextAction);
+    connect(m_searchEdit, &QLineEdit::textChanged, this, &MainWindow::onSearchChanged);
+    connect(m_grid, &QListWidget::itemSelectionChanged, this, &MainWindow::onSelectionChanged);
+    connect(m_favoriteSelectedButton, &QPushButton::clicked, this, &MainWindow::favoriteSelected);
+    connect(m_moveSelectedButton, &QPushButton::clicked, this, &MainWindow::moveSelectedToAlbum);
+    connect(m_trashSelectedButton, &QPushButton::clicked, this, &MainWindow::trashSelected);
+    connect(m_albumRenameButton, &QPushButton::clicked, this, &MainWindow::renameAlbum);
+    connect(m_albumDissolveButton, &QPushButton::clicked, this, &MainWindow::dissolveAlbum);
+    connect(m_albumDeleteButton, &QPushButton::clicked, this, &MainWindow::deleteAlbum);
     connect(m_albumList, &QListWidget::itemDoubleClicked, this, &MainWindow::onAlbumActivated);
     connect(m_collectionList, &QListWidget::itemDoubleClicked, this, &MainWindow::onCollectionActivated);
     connect(m_model, &LibraryModel::photosChanged, this, &MainWindow::onPhotosChanged);
     connect(m_model, &LibraryModel::scanningChanged, this, &MainWindow::updateStatus);
 
     applyZoom(m_zoom->value());
+    reloadMetadata();
     updateGridHeader();
     updateStatus();
     if (m_config.isConfigured)
@@ -246,21 +276,26 @@ void MainWindow::rescan()
     m_model->rescan(m_config.libraryPath, m_config.showHiddenFolders);
 }
 
+void MainWindow::reloadMetadata()
+{
+    m_favorites.clear();
+    m_notes.clear();
+    if (!m_db.isOpen())
+        return;
+    for (const QString &path : m_db.favoritePaths())
+        m_favorites.insert(path);
+    m_notes = m_db.allNotes();
+}
+
 void MainWindow::onPhotosChanged(const QVector<PhotoItem> &photos)
 {
     m_items = photos;
     if (m_db.isOpen())
         LibraryModel::applyDateOverrides(m_items, m_db.dateOverrides());
+    reloadMetadata();
     const int page = m_pages->currentIndex();
     if (page == 0) {
-        if (m_gridMode == GridMode::All) {
-            showGrid(m_items);
-        } else if (m_gridMode == GridMode::Album) {
-            showGrid(Organize::albumPhotos(m_items, m_albumPath));
-        } else {
-            const QStringList paths = m_db.isOpen() ? m_db.virtualAlbumItems(m_collectionId) : QStringList();
-            showGrid(Organize::collectionPhotos(m_items, paths));
-        }
+        refreshGrid();
     } else if (page == 1) {
         refreshAlbumsList();
     } else if (page == 2) {
@@ -269,6 +304,53 @@ void MainWindow::onPhotosChanged(const QVector<PhotoItem> &photos)
         refreshTrashList();
     }
     updateStatus();
+}
+
+void MainWindow::refreshGrid()
+{
+    if (m_gridMode == GridMode::All) {
+        showGrid(Organize::searchPhotos(m_items, m_notes, m_searchEdit->text()));
+    } else if (m_gridMode == GridMode::Album) {
+        showGrid(Organize::albumPhotos(m_items, m_albumPath));
+    } else if (m_gridMode == GridMode::Collection) {
+        const QStringList paths = m_db.isOpen() ? m_db.virtualAlbumItems(m_collectionId) : QStringList();
+        showGrid(Organize::collectionPhotos(m_items, paths));
+    } else {
+        showGrid(Organize::favoritePhotos(m_items, m_favorites));
+    }
+}
+
+void MainWindow::onSearchChanged(const QString &)
+{
+    if (m_gridMode == GridMode::All)
+        refreshGrid();
+}
+
+bool MainWindow::allSelectedFavorite() const
+{
+    const QStringList paths = selectedPhotoPaths();
+    if (paths.isEmpty())
+        return false;
+    for (const QString &path : paths) {
+        if (!m_favorites.contains(path))
+            return false;
+    }
+    return true;
+}
+
+void MainWindow::onSelectionChanged()
+{
+    m_favoriteSelectedButton->setText(allSelectedFavorite() ? QStringLiteral("Unfavorite Selected")
+                                                             : QStringLiteral("Favorite Selected"));
+}
+
+void MainWindow::returnToAlbums()
+{
+    m_gridMode = GridMode::All;
+    m_albumPath.clear();
+    m_pages->setCurrentIndex(1);
+    updateGridHeader();
+    rescan();
 }
 
 void MainWindow::showGrid(const QVector<PhotoItem> &photos)
@@ -307,13 +389,21 @@ void MainWindow::onTabChanged(int index)
         m_collectionName.clear();
         m_pages->setCurrentIndex(0);
         updateGridHeader();
-        showGrid(m_items);
+        refreshGrid();
     } else if (index == 1) {
         m_pages->setCurrentIndex(1);
         refreshAlbumsList();
     } else if (index == 2) {
         m_pages->setCurrentIndex(2);
         refreshCollectionsList();
+    } else if (index == 3) {
+        m_gridMode = GridMode::Favorites;
+        m_albumPath.clear();
+        m_collectionId = -1;
+        m_collectionName.clear();
+        m_pages->setCurrentIndex(0);
+        updateGridHeader();
+        refreshGrid();
     } else {
         m_pages->setCurrentIndex(3);
         refreshTrashList();
@@ -342,7 +432,7 @@ void MainWindow::openAlbum(const QString &path)
     m_collectionName.clear();
     m_pages->setCurrentIndex(0);
     updateGridHeader();
-    showGrid(Organize::albumPhotos(m_items, path));
+    refreshGrid();
 }
 
 void MainWindow::openCollection(qint64 id, const QString &name)
@@ -353,7 +443,7 @@ void MainWindow::openCollection(qint64 id, const QString &name)
     m_albumPath.clear();
     m_pages->setCurrentIndex(0);
     updateGridHeader();
-    showGrid(Organize::collectionPhotos(m_items, m_db.virtualAlbumItems(id)));
+    refreshGrid();
 }
 
 void MainWindow::onBack()
@@ -378,13 +468,25 @@ void MainWindow::onBack()
 
 void MainWindow::updateGridHeader()
 {
-    m_backButton->setVisible(m_gridMode != GridMode::All);
+    const bool album = m_gridMode == GridMode::Album;
+    m_backButton->setVisible(m_gridMode == GridMode::Album || m_gridMode == GridMode::Collection);
+    m_searchEdit->setVisible(m_gridMode == GridMode::All);
+    m_albumRenameButton->setVisible(album);
+    m_albumDissolveButton->setVisible(album);
+    m_albumDeleteButton->setVisible(album);
+    const bool canChangeAlbum = album && !m_albumPath.isEmpty();
+    m_albumRenameButton->setEnabled(canChangeAlbum);
+    m_albumDissolveButton->setEnabled(canChangeAlbum);
+    m_albumDeleteButton->setEnabled(canChangeAlbum);
     if (m_gridMode == GridMode::Album) {
         m_viewTitle->setText(QStringLiteral("Album: %1").arg(m_albumPath.isEmpty() ? QStringLiteral("Photos") : m_albumPath));
         m_contextAction->setText(QStringLiteral("Add to Collection..."));
     } else if (m_gridMode == GridMode::Collection) {
         m_viewTitle->setText(QStringLiteral("Collection: %1").arg(m_collectionName));
         m_contextAction->setText(QStringLiteral("Remove from Collection"));
+    } else if (m_gridMode == GridMode::Favorites) {
+        m_viewTitle->setText(QStringLiteral("Favorites"));
+        m_contextAction->setText(QStringLiteral("Add to Collection..."));
     } else {
         m_viewTitle->setText(QStringLiteral("All Photos"));
         m_contextAction->setText(QStringLiteral("Add to Collection..."));
@@ -469,7 +571,175 @@ void MainWindow::removeSelectedFromCollection()
     }
     for (const QString &path : paths)
         m_db.removeFromVirtualAlbum(m_collectionId, path);
-    showGrid(Organize::collectionPhotos(m_items, m_db.virtualAlbumItems(m_collectionId)));
+    refreshGrid();
+}
+
+void MainWindow::favoriteSelected()
+{
+    const QStringList paths = selectedPhotoPaths();
+    if (paths.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("Favorite"),
+                                 QStringLiteral("Select one or more photos first."));
+        return;
+    }
+    const bool favorite = !allSelectedFavorite();
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (const QString &path : paths) {
+        if (favorite) {
+            m_favorites.insert(path);
+            if (m_db.isOpen())
+                m_db.addFavorite(path, now);
+        } else {
+            m_favorites.remove(path);
+            if (m_db.isOpen())
+                m_db.removeFavorite(path);
+        }
+    }
+    if (m_gridMode == GridMode::Favorites)
+        refreshGrid();
+    else
+        onSelectionChanged();
+    m_status->setText(favorite ? QStringLiteral("Added %1 to Favorites").arg(photoCountLabel(paths.size()))
+                               : QStringLiteral("Removed %1 from Favorites").arg(photoCountLabel(paths.size())));
+}
+
+void MainWindow::moveSelectedToAlbum()
+{
+    const QStringList paths = selectedPhotoPaths();
+    if (paths.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("Move to Album"),
+                                 QStringLiteral("Select one or more photos first."));
+        return;
+    }
+    if (m_config.libraryPath.isEmpty())
+        return;
+    QStringList labels;
+    QStringList albumPaths;
+    labels << QStringLiteral("Photos (root)");
+    albumPaths << QString();
+    for (const Album &album : Organize::buildAlbums(m_items)) {
+        if (album.path.isEmpty())
+            continue;
+        labels << album.name;
+        albumPaths << album.path;
+    }
+    bool ok = false;
+    const QString choice = QInputDialog::getItem(this, QStringLiteral("Move to Album"),
+                                                 QStringLiteral("Album:"), labels, 0, false, &ok);
+    if (!ok)
+        return;
+    const QString albumPath = albumPaths.value(labels.indexOf(choice));
+    QVector<PhotoItem> photos;
+    for (const PhotoItem &item : m_items) {
+        if (paths.contains(item.path))
+            photos.push_back(item);
+    }
+    const auto moves = LibraryOps::movePhotosToAlbum(m_config.libraryPath, photos, albumPath);
+    if (m_db.isOpen()) {
+        for (const auto &move : moves)
+            m_db.migratePath(move.first, move.second);
+    }
+    rescan();
+}
+
+void MainWindow::trashSelected()
+{
+    const QStringList paths = selectedPhotoPaths();
+    if (paths.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("Delete to Trash"),
+                                 QStringLiteral("Select one or more photos first."));
+        return;
+    }
+    if (QMessageBox::question(this, QStringLiteral("Move to trash"),
+                              QStringLiteral("Move %1 to the trash? You can restore %2 later.")
+                                  .arg(photoCountLabel(paths.size()),
+                                       paths.size() == 1 ? QStringLiteral("it") : QStringLiteral("them")))
+        != QMessageBox::Yes) {
+        return;
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    int trashed = 0;
+    for (const QString &path : paths) {
+        const auto entry = LibraryOps::trashPhoto(m_config.libraryPath, path, now);
+        if (!entry)
+            continue;
+        if (m_db.isOpen())
+            m_db.addTrashItem(*entry);
+        trashed++;
+    }
+    rescan();
+    m_status->setText(QStringLiteral("Moved %1 to the trash").arg(photoCountLabel(trashed)));
+}
+
+void MainWindow::renameAlbum()
+{
+    if (m_albumPath.isEmpty() || m_config.libraryPath.isEmpty())
+        return;
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, QStringLiteral("Rename Album"),
+                                               QStringLiteral("New name:"), QLineEdit::Normal,
+                                               Organize::albumTitle(m_albumPath), &ok).trimmed();
+    if (!ok || name.isEmpty())
+        return;
+    const QString root = QDir::cleanPath(QFileInfo(m_config.libraryPath).absoluteFilePath());
+    const QString oldAlbum = m_albumPath;
+    const QString newAlbum = oldAlbum.contains(QLatin1Char('/'))
+                                 ? oldAlbum.left(oldAlbum.lastIndexOf(QLatin1Char('/')) + 1) + name
+                                 : name;
+    const QString oldPrefix = QDir(root).filePath(oldAlbum) + QLatin1Char('/');
+    const QString newPrefix = QDir(root).filePath(newAlbum) + QLatin1Char('/');
+    QStringList oldPaths;
+    for (const PhotoItem &item : m_items) {
+        if (item.path.startsWith(oldPrefix))
+            oldPaths << item.path;
+    }
+    if (!LibraryOps::renameAlbum(m_config.libraryPath, oldAlbum, name)) {
+        QMessageBox::warning(this, QStringLiteral("Rename Album"),
+                             QStringLiteral("Could not rename the album. The name may be in use."));
+        return;
+    }
+    if (m_db.isOpen()) {
+        for (const QString &path : oldPaths)
+            m_db.migratePath(path, newPrefix + path.mid(oldPrefix.size()));
+    }
+    returnToAlbums();
+}
+
+void MainWindow::dissolveAlbum()
+{
+    if (m_albumPath.isEmpty() || m_config.libraryPath.isEmpty())
+        return;
+    const QString title = Organize::albumTitle(m_albumPath);
+    if (QMessageBox::question(this, QStringLiteral("Dissolve Album"),
+                              QStringLiteral("Move all files in \"%1\" to the library root?").arg(title))
+        != QMessageBox::Yes) {
+        return;
+    }
+    const auto moves = LibraryOps::dissolveAlbum(m_config.libraryPath, m_albumPath);
+    if (m_db.isOpen()) {
+        for (const auto &move : moves)
+            m_db.migratePath(move.first, move.second);
+    }
+    returnToAlbums();
+}
+
+void MainWindow::deleteAlbum()
+{
+    if (m_albumPath.isEmpty() || m_config.libraryPath.isEmpty())
+        return;
+    const QString title = Organize::albumTitle(m_albumPath);
+    if (QMessageBox::question(this, QStringLiteral("Delete Album"),
+                              QStringLiteral("Move all photos in \"%1\" to the trash and delete the folder?").arg(title))
+        != QMessageBox::Yes) {
+        return;
+    }
+    const auto entries = LibraryOps::trashAlbum(m_config.libraryPath, m_albumPath, m_items,
+                                                QDateTime::currentMSecsSinceEpoch());
+    if (m_db.isOpen()) {
+        for (const TrashEntry &entry : entries)
+            m_db.addTrashItem(entry);
+    }
+    returnToAlbums();
 }
 
 void MainWindow::refreshAlbumsList()
@@ -696,7 +966,8 @@ void MainWindow::updateStatus()
         m_status->setText(QStringLiteral("No photos found."));
         return;
     }
-    if (m_pages->currentIndex() == 0 && m_gridMode != GridMode::All) {
+    const bool searching = m_gridMode == GridMode::All && !m_searchEdit->text().trimmed().isEmpty();
+    if (m_pages->currentIndex() == 0 && (m_gridMode != GridMode::All || searching)) {
         const QString count = m_displayed.size() == 1
                                   ? QStringLiteral("1 item")
                                   : QStringLiteral("%1 items").arg(m_displayed.size());

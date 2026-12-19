@@ -91,4 +91,81 @@ QStringList removeTrashFiles(const QVector<TrashEntry> &items)
     return originals;
 }
 
+bool renameAlbum(const QString &libraryRoot, const QString &albumPath, const QString &newName)
+{
+    const QString name = newName.trimmed();
+    if (albumPath.isEmpty() || name.isEmpty() || name.contains(QLatin1Char('/')) || name.contains(QLatin1Char('\\')))
+        return false;
+    if (name == QLatin1String(".") || name == QLatin1String(".."))
+        return false;
+    const QFileInfo source(QDir(libraryRoot).filePath(albumPath));
+    if (!source.isDir() || source.isSymLink())
+        return false;
+    const QString target = QDir(source.absolutePath()).filePath(name);
+    if (QFileInfo::exists(target))
+        return false;
+    return QDir().rename(source.absoluteFilePath(), target);
+}
+
+QVector<QPair<QString, QString>> dissolveAlbum(const QString &libraryRoot, const QString &albumPath)
+{
+    QVector<QPair<QString, QString>> moves;
+    if (albumPath.isEmpty())
+        return moves;
+    const QDir dir(QDir(libraryRoot).filePath(albumPath));
+    if (!dir.exists())
+        return moves;
+    const QFileInfoList entries = dir.entryInfoList(QDir::Files | QDir::Hidden | QDir::System, QDir::Name);
+    for (const QFileInfo &entry : entries) {
+        if (entry.isSymLink() || !entry.isFile())
+            continue;
+        const QString target = uniqueTargetPath(libraryRoot, entry.fileName());
+        if (QDir().rename(entry.absoluteFilePath(), target))
+            moves.append({entry.absoluteFilePath(), target});
+    }
+    // Only removes the folder when it is empty, so nested albums keep their files.
+    QDir().rmdir(dir.absolutePath());
+    return moves;
+}
+
+QVector<QPair<QString, QString>> movePhotosToAlbum(const QString &libraryRoot,
+                                                   const QVector<PhotoItem> &photos,
+                                                   const QString &albumPath)
+{
+    QVector<QPair<QString, QString>> moves;
+    const QString targetDir = albumPath.isEmpty() ? QDir(libraryRoot).absolutePath()
+                                                  : QDir(libraryRoot).filePath(albumPath);
+    if (!QDir().mkpath(targetDir))
+        return moves;
+    for (const PhotoItem &photo : photos) {
+        const QFileInfo source(photo.path);
+        if (!source.isFile())
+            continue;
+        const QString target = uniqueTargetPath(targetDir, photo.name, photo.path);
+        if (source.absoluteFilePath() == target)
+            continue;
+        if (QDir().rename(source.absoluteFilePath(), target))
+            moves.append({source.absoluteFilePath(), target});
+    }
+    return moves;
+}
+
+QVector<TrashEntry> trashAlbum(const QString &libraryRoot, const QString &albumPath,
+                               const QVector<PhotoItem> &photos, qint64 nowMs)
+{
+    QVector<TrashEntry> entries;
+    if (albumPath.isEmpty())
+        return entries;
+    const QString prefix = albumPath + QLatin1Char('/');
+    for (const PhotoItem &photo : photos) {
+        if (photo.album != albumPath && !photo.album.startsWith(prefix))
+            continue;
+        const auto entry = trashPhoto(libraryRoot, photo.path, nowMs);
+        if (entry)
+            entries.push_back(*entry);
+    }
+    QDir(QDir(libraryRoot).filePath(albumPath)).removeRecursively();
+    return entries;
+}
+
 } // namespace LibraryOps

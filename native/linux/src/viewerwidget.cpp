@@ -411,6 +411,7 @@ void ViewerDialog::toggleFavorite()
         if (m_db && m_db->isOpen())
             m_db->addFavorite(path, QDateTime::currentMSecsSinceEpoch());
     }
+    m_changed = true;
     updateInfo();
     updateButtons();
 }
