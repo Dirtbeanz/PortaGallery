@@ -25,6 +25,8 @@ add_library(portagallery_core STATIC
     src/libraryops.cpp
     src/mediatypes.h
     src/mediatypes.cpp
+    src/organize.h
+    src/organize.cpp
     src/photoinfo.h
     src/photoinfo.cpp
     src/viewerstate.h
@@ -63,6 +65,7 @@ add_qt_test(tst_database)
 add_qt_test(tst_exif)
 add_qt_test(tst_librarymodel)
 add_qt_test(tst_libraryops)
+add_qt_test(tst_organize)
 add_qt_test(tst_photoinfo)
 add_qt_test(tst_scanner)
 add_qt_test(tst_thumbnails)

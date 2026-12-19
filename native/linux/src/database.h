@@ -89,6 +89,10 @@ public:
     QVector<TrashEntry> trashItems() const;
     bool addTrashItem(const TrashEntry &entry);
     bool removeTrashItem(const QString &trashedPath);
+    bool clearTrash();
+
+    /** Moves metadata rows from oldPath to newPath (for rename or restore with a clash). */
+    bool migratePath(const QString &oldPath, const QString &newPath);
 
 private:
     struct Stmt;

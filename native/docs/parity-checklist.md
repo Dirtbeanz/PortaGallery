@@ -94,8 +94,11 @@ Started after Android reached parity. Engine is done and tested with CTest.
 - [x] Trash planner: unique names in `.trash`, move and copy fallback
 - [ ] HEIC and video dates (Linux)
 - [ ] Justified grid with true aspect ratio, date groups, sort (Linux)
+- [x] Folder albums list and album detail view
+- [x] Virtual collections: create, rename, delete, open, add selected photos, remove photos
+- [x] Trash screen: list, restore with unique name and metadata move, empty trash
 - [ ] Viewer date edit and tags/comment editor (Linux)
-- [ ] Favorites view, albums, collections, search, bulk actions, trash screen (Linux)
+- [ ] Favorites view, search, bulk actions, album rename/dissolve/delete (Linux)
 - [ ] Duplicates, import/export, settings, diagnostic log, drive banner, CSV report, map (Linux)
 - [ ] Video playback (libmpv), open with system player (Linux)
 - [ ] AppImage packaging (Linux)

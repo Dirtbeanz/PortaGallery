@@ -523,3 +523,63 @@ bool Database::removeTrashItem(const QString &trashedPath)
     sqlite3_bind_text(s.stmt, 1, trashedPath.toUtf8().constData(), -1, SQLITE_TRANSIENT);
     return sqlite3_step(s.stmt) == SQLITE_DONE;
 }
+
+bool Database::clearTrash()
+{
+    return exec("DELETE FROM trash");
+}
+
+namespace {
+
+bool migrateSimpleTable(sqlite3 *db, const char *copySql, const char *deleteSql,
+                        const QString &oldPath, const QString &newPath)
+{
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(db, copySql, -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    const QByteArray next = newPath.toUtf8();
+    const QByteArray prev = oldPath.toUtf8();
+    sqlite3_bind_text(stmt, 1, next.constData(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, prev.constData(), -1, SQLITE_TRANSIENT);
+    const bool copied = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    if (!copied)
+        return false;
+    if (sqlite3_prepare_v2(db, deleteSql, -1, &stmt, nullptr) != SQLITE_OK)
+        return false;
+    sqlite3_bind_text(stmt, 1, prev.constData(), -1, SQLITE_TRANSIENT);
+    const bool removed = sqlite3_step(stmt) == SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return removed;
+}
+
+} // namespace
+
+bool Database::migratePath(const QString &oldPath, const QString &newPath)
+{
+    if (oldPath == newPath)
+        return true;
+    if (!exec("BEGIN"))
+        return false;
+    const bool ok =
+        migrateSimpleTable(m_db,
+                           "INSERT OR REPLACE INTO favorites (path, added_at) SELECT ?, added_at FROM favorites WHERE path = ?",
+                           "DELETE FROM favorites WHERE path = ?", oldPath, newPath) &&
+        migrateSimpleTable(m_db,
+                           "INSERT OR REPLACE INTO notes (path, tags, comment) SELECT ?, tags, comment FROM notes WHERE path = ?",
+                           "DELETE FROM notes WHERE path = ?", oldPath, newPath) &&
+        migrateSimpleTable(m_db,
+                           "INSERT OR REPLACE INTO date_overrides (path, date_taken) SELECT ?, date_taken FROM date_overrides WHERE path = ?",
+                           "DELETE FROM date_overrides WHERE path = ?", oldPath, newPath) &&
+        migrateSimpleTable(m_db,
+                           "INSERT OR REPLACE INTO rotation_overrides (path, quarter_turns) SELECT ?, quarter_turns FROM rotation_overrides WHERE path = ?",
+                           "DELETE FROM rotation_overrides WHERE path = ?", oldPath, newPath) &&
+        migrateSimpleTable(m_db,
+                           "INSERT OR IGNORE INTO virtual_album_items (album_id, path) SELECT album_id, ? FROM virtual_album_items WHERE path = ?",
+                           "DELETE FROM virtual_album_items WHERE path = ?", oldPath, newPath);
+    if (!ok || !exec("COMMIT")) {
+        exec("ROLLBACK");
+        return false;
+    }
+    return true;
+}

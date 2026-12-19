@@ -11,6 +11,8 @@ class TestDatabase : public QObject {
 private slots:
     void createsSchemaVersion9();
     void roundTripsAllData();
+    void migratesPathMetadata();
+    void clearsTrash();
     void rejectsNewerVersion();
     void migratesOldVersion();
 };
@@ -113,6 +115,45 @@ void TestDatabase::roundTripsAllData()
         QVERIFY(db.removeTrashItem("/lib/.trash/1_a.jpg"));
         QVERIFY(db.trashItems().isEmpty());
     }
+}
+
+void TestDatabase::migratesPathMetadata()
+{
+    QTemporaryDir temp;
+    const QString path = QDir(temp.path()).filePath("photo_gallery.db");
+    Database db;
+    QVERIFY(db.open(path));
+    const QString oldPath = "/lib/a.jpg";
+    const QString newPath = "/lib/a_1.jpg";
+    QVERIFY(db.addFavorite(oldPath, 10));
+    QVERIFY(db.saveNotes(oldPath, {"t"}, "note"));
+    QVERIFY(db.setDateOverride(oldPath, 20));
+    QVERIFY(db.setRotationOverride(oldPath, 3));
+    const auto albumId = db.createVirtualAlbum("Trip");
+    QVERIFY(albumId.has_value());
+    QVERIFY(db.addToVirtualAlbum(*albumId, oldPath));
+
+    QVERIFY(db.migratePath(oldPath, newPath));
+    QCOMPARE(db.favoritePaths(), QStringList{newPath});
+    QCOMPARE(db.allNotes().value(newPath).comment, QString("note"));
+    QVERIFY(!db.allNotes().contains(oldPath));
+    QCOMPARE(db.dateOverrides().value(newPath), 20);
+    QCOMPARE(db.rotationOverrides().value(newPath), 3);
+    QCOMPARE(db.virtualAlbumItems(*albumId), QStringList{newPath});
+    QVERIFY(!db.favoritePaths().contains(oldPath));
+    QVERIFY(db.migratePath(newPath, newPath));
+}
+
+void TestDatabase::clearsTrash()
+{
+    QTemporaryDir temp;
+    const QString path = QDir(temp.path()).filePath("photo_gallery.db");
+    Database db;
+    QVERIFY(db.open(path));
+    QVERIFY(db.addTrashItem({"/lib/.trash/1_a.jpg", "/lib/a.jpg", 1}));
+    QVERIFY(db.addTrashItem({"/lib/.trash/2_b.jpg", "/lib/b.jpg", 2}));
+    QVERIFY(db.clearTrash());
+    QVERIFY(db.trashItems().isEmpty());
 }
 
 void TestDatabase::rejectsNewerVersion()

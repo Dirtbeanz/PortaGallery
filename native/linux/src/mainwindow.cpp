@@ -2,26 +2,34 @@
 
 #include "apppaths.h"
 #include "librarymodel.h"
+#include "libraryops.h"
+#include "organize.h"
 #include "thumbnails.h"
 #include "viewerwidget.h"
 
 #include <QAction>
 #include <QColor>
+#include <QDateTime>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QImage>
+#include <QInputDialog>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPixmap>
 #include <QPointer>
+#include <QPushButton>
 #include <QRunnable>
 #include <QSlider>
+#include <QStackedWidget>
 #include <QStatusBar>
+#include <QTabBar>
 #include <QVBoxLayout>
 #include <QWidget>
 #include <functional>
@@ -37,7 +45,32 @@ public:
 private:
     std::function<void()> m_fn;
 };
+
+QString photoCountLabel(int count)
+{
+    return count == 1 ? QStringLiteral("1 photo") : QStringLiteral("%1 photos").arg(count);
 }
+
+QWidget *makeListPage(QWidget *parent, QListWidget *&list, const QString &hint,
+                      const QVector<QPair<QString, std::function<void()>>> &buttons)
+{
+    auto *page = new QWidget(parent);
+    auto *layout = new QVBoxLayout(page);
+    layout->addWidget(new QLabel(hint, page));
+    list = new QListWidget(page);
+    layout->addWidget(list, 1);
+    auto *row = new QHBoxLayout();
+    for (const auto &button : buttons) {
+        auto *b = new QPushButton(button.first, page);
+        b->setFocusPolicy(Qt::NoFocus);
+        QObject::connect(b, &QPushButton::clicked, page, button.second);
+        row->addWidget(b);
+    }
+    row->addStretch(1);
+    layout->addLayout(row);
+    return page;
+}
+} // namespace
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent),
@@ -54,9 +87,37 @@ MainWindow::MainWindow(QWidget *parent)
     m_model = new LibraryModel(&m_db, {}, this);
 
     auto *central = new QWidget(this);
-    auto *layout = new QVBoxLayout(central);
-    layout->setContentsMargins(0, 0, 0, 0);
-    m_grid = new QListWidget(central);
+    auto *rootLayout = new QVBoxLayout(central);
+    rootLayout->setContentsMargins(0, 0, 0, 0);
+
+    m_tabs = new QTabBar(central);
+    m_tabs->addTab(QStringLiteral("Photos"));
+    m_tabs->addTab(QStringLiteral("Albums"));
+    m_tabs->addTab(QStringLiteral("Collections"));
+    m_tabs->addTab(QStringLiteral("Trash"));
+    rootLayout->addWidget(m_tabs);
+
+    m_pages = new QStackedWidget(central);
+    rootLayout->addWidget(m_pages, 1);
+
+    // Page 0: photo grid (all photos, album detail, or collection detail).
+    auto *gridPage = new QWidget(central);
+    auto *gridLayout = new QVBoxLayout(gridPage);
+    gridLayout->setContentsMargins(0, 0, 0, 0);
+    auto *header = new QHBoxLayout();
+    m_backButton = new QPushButton(QStringLiteral("← Back"), gridPage);
+    m_backButton->setFocusPolicy(Qt::NoFocus);
+    m_backButton->setVisible(false);
+    m_viewTitle = new QLabel(gridPage);
+    m_contextAction = new QPushButton(QStringLiteral("Add to Collection..."), gridPage);
+    m_contextAction->setFocusPolicy(Qt::NoFocus);
+    header->addWidget(m_backButton);
+    header->addWidget(m_viewTitle);
+    header->addStretch(1);
+    header->addWidget(m_contextAction);
+    gridLayout->addLayout(header);
+
+    m_grid = new QListWidget(gridPage);
     m_grid->setViewMode(QListView::IconMode);
     m_grid->setResizeMode(QListView::Adjust);
     m_grid->setMovement(QListView::Static);
@@ -65,11 +126,10 @@ MainWindow::MainWindow(QWidget *parent)
     m_grid->setSpacing(6);
     m_grid->setIconSize(QSize(160, 160));
     m_grid->setGridSize(QSize(184, 204));
-    m_grid->setSelectionMode(QAbstractItemView::SingleSelection);
-    layout->addWidget(m_grid, 1);
-    setCentralWidget(central);
+    m_grid->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    gridLayout->addWidget(m_grid, 1);
 
-    auto *zoomRow = new QWidget(central);
+    auto *zoomRow = new QWidget(gridPage);
     auto *zoomLayout = new QHBoxLayout(zoomRow);
     zoomLayout->setContentsMargins(8, 4, 8, 4);
     zoomLayout->addWidget(new QLabel(QStringLiteral("Zoom"), zoomRow));
@@ -79,8 +139,26 @@ MainWindow::MainWindow(QWidget *parent)
     m_zoom->setMaximumWidth(180);
     zoomLayout->addWidget(m_zoom);
     zoomLayout->addStretch(1);
-    layout->addWidget(zoomRow);
-    connect(m_zoom, &QSlider::valueChanged, this, &MainWindow::applyZoom);
+    gridLayout->addWidget(zoomRow);
+    m_pages->addWidget(gridPage);
+
+    // Page 1: folder albums.
+    m_pages->addWidget(makeListPage(
+        central, m_albumList, QStringLiteral("Folder albums. Double-click an album to open it."), {}));
+    // Page 2: virtual collections.
+    m_pages->addWidget(makeListPage(
+        central, m_collectionList, QStringLiteral("Collections. Double-click a collection to open it."),
+        {{QStringLiteral("New Collection"), [this] { newCollection(); }},
+         {QStringLiteral("Rename"), [this] { renameCollection(); }},
+         {QStringLiteral("Delete"), [this] { deleteCollection(); }},
+         {QStringLiteral("Open"), [this] { onCollectionActivated(m_collectionList->currentItem()); }}}));
+    // Page 3: trash.
+    m_pages->addWidget(makeListPage(
+        central, m_trashList, QStringLiteral("Trash. Restored files go back to their original folder."),
+        {{QStringLiteral("Restore"), [this] { restoreSelectedTrash(); }},
+         {QStringLiteral("Empty Trash"), [this] { emptyTrash(); }}}));
+
+    setCentralWidget(central);
 
     m_status = new QLabel(this);
     statusBar()->addWidget(m_status, 1);
@@ -101,12 +179,19 @@ MainWindow::MainWindow(QWidget *parent)
     quit->setShortcut(QKeySequence(QStringLiteral("Ctrl+Q")));
     connect(quit, &QAction::triggered, this, &QWidget::close);
 
+    connect(m_zoom, &QSlider::valueChanged, this, &MainWindow::applyZoom);
+    connect(m_tabs, &QTabBar::currentChanged, this, &MainWindow::onTabChanged);
     connect(m_grid, &QListWidget::itemDoubleClicked,
             this, &MainWindow::onItemDoubleClicked);
+    connect(m_backButton, &QPushButton::clicked, this, &MainWindow::onBack);
+    connect(m_contextAction, &QPushButton::clicked, this, &MainWindow::onContextAction);
+    connect(m_albumList, &QListWidget::itemDoubleClicked, this, &MainWindow::onAlbumActivated);
+    connect(m_collectionList, &QListWidget::itemDoubleClicked, this, &MainWindow::onCollectionActivated);
     connect(m_model, &LibraryModel::photosChanged, this, &MainWindow::onPhotosChanged);
     connect(m_model, &LibraryModel::scanningChanged, this, &MainWindow::updateStatus);
 
     applyZoom(m_zoom->value());
+    updateGridHeader();
     updateStatus();
     if (m_config.isConfigured)
         m_model->loadCachedAndRescan(m_config.libraryPath, m_config.showHiddenFolders);
@@ -153,6 +238,7 @@ void MainWindow::rescan()
     m_thumbPool.clear();
     m_grid->clear();
     m_items.clear();
+    m_displayed.clear();
     if (!m_config.isConfigured) {
         updateStatus();
         return;
@@ -162,23 +248,46 @@ void MainWindow::rescan()
 
 void MainWindow::onPhotosChanged(const QVector<PhotoItem> &photos)
 {
+    m_items = photos;
+    const int page = m_pages->currentIndex();
+    if (page == 0) {
+        if (m_gridMode == GridMode::All) {
+            showGrid(m_items);
+        } else if (m_gridMode == GridMode::Album) {
+            showGrid(Organize::albumPhotos(m_items, m_albumPath));
+        } else {
+            const QStringList paths = m_db.isOpen() ? m_db.virtualAlbumItems(m_collectionId) : QStringList();
+            showGrid(Organize::collectionPhotos(m_items, paths));
+        }
+    } else if (page == 1) {
+        refreshAlbumsList();
+    } else if (page == 2) {
+        refreshCollectionsList();
+    } else {
+        refreshTrashList();
+    }
+    updateStatus();
+}
+
+void MainWindow::showGrid(const QVector<PhotoItem> &photos)
+{
     if (m_generation)
         m_generation->store(false);
     m_generation = std::make_shared<std::atomic_bool>(true);
     m_thumbPool.clear();
-    m_items = photos;
+    m_displayed = photos;
 
     m_grid->setUpdatesEnabled(false);
     m_grid->clear();
     QPixmap placeholder(160, 160);
     placeholder.fill(QColor(60, 60, 66));
-    for (int i = 0; i < m_items.size(); i++) {
-        auto *listItem = new QListWidgetItem(m_items[i].name);
+    for (int i = 0; i < m_displayed.size(); i++) {
+        auto *listItem = new QListWidgetItem(m_displayed[i].name);
         listItem->setIcon(QIcon(placeholder));
         listItem->setData(Qt::UserRole, i);
-        listItem->setToolTip(m_items[i].isVideo
-                                 ? QStringLiteral("Video · %1").arg(m_items[i].path)
-                                 : m_items[i].path);
+        listItem->setToolTip(m_displayed[i].isVideo
+                                 ? QStringLiteral("Video · %1").arg(m_displayed[i].path)
+                                 : m_displayed[i].path);
         listItem->setTextAlignment(Qt::AlignHCenter | Qt::AlignTop);
         m_grid->addItem(listItem);
     }
@@ -187,18 +296,338 @@ void MainWindow::onPhotosChanged(const QVector<PhotoItem> &photos)
     scheduleThumbnails();
 }
 
+void MainWindow::onTabChanged(int index)
+{
+    if (index == 0) {
+        m_gridMode = GridMode::All;
+        m_albumPath.clear();
+        m_collectionId = -1;
+        m_collectionName.clear();
+        m_pages->setCurrentIndex(0);
+        updateGridHeader();
+        showGrid(m_items);
+    } else if (index == 1) {
+        m_pages->setCurrentIndex(1);
+        refreshAlbumsList();
+    } else if (index == 2) {
+        m_pages->setCurrentIndex(2);
+        refreshCollectionsList();
+    } else {
+        m_pages->setCurrentIndex(3);
+        refreshTrashList();
+    }
+    updateStatus();
+}
+
+void MainWindow::onAlbumActivated(QListWidgetItem *item)
+{
+    if (item)
+        openAlbum(item->data(Qt::UserRole).toString());
+}
+
+void MainWindow::onCollectionActivated(QListWidgetItem *item)
+{
+    if (item)
+        openCollection(item->data(Qt::UserRole).toLongLong(),
+                       item->data(Qt::UserRole + 1).toString());
+}
+
+void MainWindow::openAlbum(const QString &path)
+{
+    m_gridMode = GridMode::Album;
+    m_albumPath = path;
+    m_collectionId = -1;
+    m_collectionName.clear();
+    m_pages->setCurrentIndex(0);
+    updateGridHeader();
+    showGrid(Organize::albumPhotos(m_items, path));
+}
+
+void MainWindow::openCollection(qint64 id, const QString &name)
+{
+    m_gridMode = GridMode::Collection;
+    m_collectionId = id;
+    m_collectionName = name;
+    m_albumPath.clear();
+    m_pages->setCurrentIndex(0);
+    updateGridHeader();
+    showGrid(Organize::collectionPhotos(m_items, m_db.virtualAlbumItems(id)));
+}
+
+void MainWindow::onBack()
+{
+    if (m_gridMode == GridMode::Album) {
+        m_gridMode = GridMode::All;
+        m_albumPath.clear();
+        m_pages->setCurrentIndex(1);
+        refreshAlbumsList();
+    } else if (m_gridMode == GridMode::Collection) {
+        m_gridMode = GridMode::All;
+        m_collectionId = -1;
+        m_collectionName.clear();
+        m_pages->setCurrentIndex(2);
+        refreshCollectionsList();
+    } else {
+        m_pages->setCurrentIndex(0);
+    }
+    updateGridHeader();
+    updateStatus();
+}
+
+void MainWindow::updateGridHeader()
+{
+    m_backButton->setVisible(m_gridMode != GridMode::All);
+    if (m_gridMode == GridMode::Album) {
+        m_viewTitle->setText(QStringLiteral("Album: %1").arg(m_albumPath.isEmpty() ? QStringLiteral("Photos") : m_albumPath));
+        m_contextAction->setText(QStringLiteral("Add to Collection..."));
+    } else if (m_gridMode == GridMode::Collection) {
+        m_viewTitle->setText(QStringLiteral("Collection: %1").arg(m_collectionName));
+        m_contextAction->setText(QStringLiteral("Remove from Collection"));
+    } else {
+        m_viewTitle->setText(QStringLiteral("All Photos"));
+        m_contextAction->setText(QStringLiteral("Add to Collection..."));
+    }
+}
+
+void MainWindow::onContextAction()
+{
+    if (m_gridMode == GridMode::Collection)
+        removeSelectedFromCollection();
+    else
+        addSelectedToCollection();
+}
+
+QStringList MainWindow::selectedPhotoPaths() const
+{
+    QStringList paths;
+    for (QListWidgetItem *item : m_grid->selectedItems()) {
+        const int index = item->data(Qt::UserRole).toInt();
+        if (index >= 0 && index < m_displayed.size())
+            paths << m_displayed[index].path;
+    }
+    return paths;
+}
+
+void MainWindow::addSelectedToCollection()
+{
+    const QStringList paths = selectedPhotoPaths();
+    if (paths.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("Add to Collection"),
+                                 QStringLiteral("Select one or more photos first."));
+        return;
+    }
+    if (!m_db.isOpen())
+        return;
+    const auto existing = m_db.virtualAlbums();
+    QString name;
+    if (existing.isEmpty()) {
+        bool ok = false;
+        name = QInputDialog::getText(this, QStringLiteral("Add to Collection"),
+                                     QStringLiteral("New collection name:"), QLineEdit::Normal,
+                                     QString(), &ok).trimmed();
+        if (!ok || name.isEmpty())
+            return;
+    } else {
+        QStringList names;
+        for (const VirtualAlbum &album : existing)
+            names << album.name;
+        bool ok = false;
+        name = QInputDialog::getItem(this, QStringLiteral("Add to Collection"),
+                                     QStringLiteral("Collection (type a new name to create one):"),
+                                     names, 0, true, &ok).trimmed();
+        if (!ok || name.isEmpty())
+            return;
+    }
+    qint64 albumId = -1;
+    for (const VirtualAlbum &album : existing) {
+        if (album.name == name)
+            albumId = album.id;
+    }
+    if (albumId < 0) {
+        const auto created = m_db.createVirtualAlbum(name);
+        if (!created) {
+            QMessageBox::warning(this, QStringLiteral("Add to Collection"),
+                                 QStringLiteral("Could not create the collection. The name may already be in use."));
+            return;
+        }
+        albumId = *created;
+    }
+    for (const QString &path : paths)
+        m_db.addToVirtualAlbum(albumId, path);
+    m_status->setText(QStringLiteral("Added %1 to %2").arg(photoCountLabel(paths.size()), name));
+}
+
+void MainWindow::removeSelectedFromCollection()
+{
+    const QStringList paths = selectedPhotoPaths();
+    if (paths.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("Remove from Collection"),
+                                 QStringLiteral("Select one or more photos first."));
+        return;
+    }
+    for (const QString &path : paths)
+        m_db.removeFromVirtualAlbum(m_collectionId, path);
+    showGrid(Organize::collectionPhotos(m_items, m_db.virtualAlbumItems(m_collectionId)));
+}
+
+void MainWindow::refreshAlbumsList()
+{
+    m_albumList->clear();
+    const QVector<Album> albums = Organize::buildAlbums(m_items);
+    for (const Album &album : albums) {
+        auto *item = new QListWidgetItem(
+            QStringLiteral("%1  (%2)").arg(album.name, photoCountLabel(album.photoCount)));
+        item->setData(Qt::UserRole, album.path);
+        m_albumList->addItem(item);
+    }
+}
+
+void MainWindow::refreshCollectionsList()
+{
+    m_collectionList->clear();
+    if (!m_db.isOpen())
+        return;
+    const QMap<qint64, int> counts = m_db.virtualAlbumCounts();
+    for (const VirtualAlbum &album : m_db.virtualAlbums()) {
+        auto *item = new QListWidgetItem(
+            QStringLiteral("%1  (%2)").arg(album.name, photoCountLabel(counts.value(album.id))));
+        item->setData(Qt::UserRole, album.id);
+        item->setData(Qt::UserRole + 1, album.name);
+        m_collectionList->addItem(item);
+    }
+}
+
+void MainWindow::newCollection()
+{
+    if (!m_db.isOpen())
+        return;
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, QStringLiteral("New Collection"),
+                                               QStringLiteral("Name:"), QLineEdit::Normal,
+                                               QString(), &ok).trimmed();
+    if (!ok || name.isEmpty())
+        return;
+    if (!m_db.createVirtualAlbum(name))
+        QMessageBox::warning(this, QStringLiteral("New Collection"),
+                             QStringLiteral("Could not create the collection. The name may already be in use."));
+    refreshCollectionsList();
+}
+
+void MainWindow::renameCollection()
+{
+    QListWidgetItem *item = m_collectionList->currentItem();
+    if (!item) {
+        QMessageBox::information(this, QStringLiteral("Rename Collection"),
+                                 QStringLiteral("Select a collection first."));
+        return;
+    }
+    const qint64 id = item->data(Qt::UserRole).toLongLong();
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, QStringLiteral("Rename Collection"),
+                                               QStringLiteral("Name:"), QLineEdit::Normal,
+                                               item->data(Qt::UserRole + 1).toString(), &ok).trimmed();
+    if (!ok || name.isEmpty())
+        return;
+    if (!m_db.renameVirtualAlbum(id, name))
+        QMessageBox::warning(this, QStringLiteral("Rename Collection"),
+                             QStringLiteral("Could not rename the collection. The name may already be in use."));
+    refreshCollectionsList();
+}
+
+void MainWindow::deleteCollection()
+{
+    QListWidgetItem *item = m_collectionList->currentItem();
+    if (!item) {
+        QMessageBox::information(this, QStringLiteral("Delete Collection"),
+                                 QStringLiteral("Select a collection first."));
+        return;
+    }
+    const QString name = item->data(Qt::UserRole + 1).toString();
+    if (QMessageBox::question(this, QStringLiteral("Delete Collection"),
+                              QStringLiteral("Delete the collection \"%1\"? Photos stay in the library.").arg(name))
+        != QMessageBox::Yes) {
+        return;
+    }
+    m_db.deleteVirtualAlbum(item->data(Qt::UserRole).toLongLong());
+    refreshCollectionsList();
+}
+
+void MainWindow::refreshTrashList()
+{
+    m_trashItems = m_db.isOpen() ? m_db.trashItems() : QVector<TrashEntry>();
+    m_trashList->clear();
+    for (int i = 0; i < m_trashItems.size(); i++) {
+        const TrashEntry &entry = m_trashItems[i];
+        const QFileInfo original(entry.originalPath);
+        auto *item = new QListWidgetItem(
+            QStringLiteral("%1 — from %2 — deleted %3")
+                .arg(original.fileName(), original.absolutePath(),
+                     QDateTime::fromMSecsSinceEpoch(entry.deletedAt).toString(QStringLiteral("yyyy-MM-dd HH:mm"))));
+        item->setData(Qt::UserRole, i);
+        m_trashList->addItem(item);
+    }
+}
+
+void MainWindow::restoreSelectedTrash()
+{
+    QListWidgetItem *item = m_trashList->currentItem();
+    if (!item) {
+        QMessageBox::information(this, QStringLiteral("Restore"),
+                                 QStringLiteral("Select an item in the trash first."));
+        return;
+    }
+    const int index = item->data(Qt::UserRole).toInt();
+    if (index < 0 || index >= m_trashItems.size())
+        return;
+    const TrashEntry entry = m_trashItems[index];
+    const auto restored = LibraryOps::restoreTrashItem(entry);
+    if (!restored) {
+        QMessageBox::warning(this, QStringLiteral("Restore"),
+                             QStringLiteral("Could not restore the file."));
+        return;
+    }
+    if (m_db.isOpen()) {
+        if (*restored != entry.originalPath)
+            m_db.migratePath(entry.originalPath, *restored);
+        m_db.removeTrashItem(entry.trashedPath);
+    }
+    refreshTrashList();
+    rescan();
+}
+
+void MainWindow::emptyTrash()
+{
+    if (m_trashItems.isEmpty())
+        return;
+    if (QMessageBox::question(this, QStringLiteral("Empty Trash"),
+                              QStringLiteral("Delete all %1 files in the trash permanently?").arg(m_trashItems.size()))
+        != QMessageBox::Yes) {
+        return;
+    }
+    const QStringList originals = LibraryOps::removeTrashFiles(m_trashItems);
+    if (m_db.isOpen()) {
+        m_db.clearTrash();
+        if (!originals.isEmpty())
+            m_db.removeMissingPaths(originals);
+    }
+    if (m_config.isConfigured)
+        QDir(QDir(m_config.libraryPath).filePath(QStringLiteral(".trash"))).removeRecursively();
+    refreshTrashList();
+    rescan();
+}
+
 void MainWindow::scheduleThumbnails()
 {
     auto generation = m_generation;
-    if (!generation || m_items.isEmpty())
+    if (!generation || m_displayed.isEmpty())
         return;
     const QString cacheDir = AppPaths::thumbnailsDir();
     ThumbnailCache cache(cacheDir);
     QPointer<MainWindow> self(this);
     const int zoomSize = kZoomSizes[qBound(0, m_zoom->value(), 3)];
 
-    for (int i = 0; i < m_items.size(); i++) {
-        const PhotoItem item = m_items[i];
+    for (int i = 0; i < m_displayed.size(); i++) {
+        const PhotoItem item = m_displayed[i];
         auto work = [self, generation, item, cache, i, zoomSize] {
             if (!generation->load())
                 return;
@@ -210,6 +639,8 @@ void MainWindow::scheduleThumbnails()
                 return;
             const QImage scaled = image.scaled(zoomSize, zoomSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
             const QPixmap pixmap = QPixmap::fromImage(scaled);
+            if (!self)
+                return;
             QMetaObject::invokeMethod(self, [self, generation, i, pixmap, path] {
                 if (!self || !generation->load())
                     return;
@@ -234,9 +665,9 @@ void MainWindow::onItemDoubleClicked()
     if (!row)
         return;
     const int index = row->data(Qt::UserRole).toInt();
-    if (index < 0 || index >= m_items.size())
+    if (index < 0 || index >= m_displayed.size())
         return;
-    ViewerDialog viewer(m_items, index, m_config.libraryPath, &m_db, this);
+    ViewerDialog viewer(m_displayed, index, m_config.libraryPath, &m_db, this);
     viewer.exec();
     if (viewer.changed())
         rescan();
@@ -255,12 +686,21 @@ void MainWindow::updateStatus()
             m_status->setText(QStringLiteral("%1 items from cache · scanning...").arg(m_items.size()));
         return;
     }
+    if (!m_dbError.isEmpty()) {
+        m_status->setText(QStringLiteral("Database error: %1").arg(m_dbError));
+        return;
+    }
     if (m_items.isEmpty()) {
         m_status->setText(QStringLiteral("No photos found."));
         return;
     }
-    if (!m_dbError.isEmpty())
-        m_status->setText(QStringLiteral("%1 items · database error: %2").arg(m_items.size()).arg(m_dbError));
-    else
+    if (m_pages->currentIndex() == 0 && m_gridMode != GridMode::All) {
+        const QString count = m_displayed.size() == 1
+                                  ? QStringLiteral("1 item")
+                                  : QStringLiteral("%1 items").arg(m_displayed.size());
+        m_status->setText(QStringLiteral("%1 in %2 · %3")
+                              .arg(count, m_viewTitle->text(), m_config.libraryPath));
+    } else {
         m_status->setText(QStringLiteral("%1 items · %2").arg(m_items.size()).arg(m_config.libraryPath));
+    }
 }

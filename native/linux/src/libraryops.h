@@ -16,4 +16,13 @@ QString uniqueTrashName(const QString &name, qint64 stampMs,
 /** Moves a photo to <libraryRoot>/.trash and returns its trash entry. */
 std::optional<TrashEntry> trashPhoto(const QString &libraryRoot, const QString &photoPath, qint64 nowMs);
 
+/** Moves a trashed file back to its original folder. Returns the restored path, or nullopt. */
+std::optional<QString> restoreTrashItem(const TrashEntry &item);
+
+/** Deletes trashed files from disk. Returns the original paths of the entries. */
+QStringList removeTrashFiles(const QVector<TrashEntry> &items);
+
+/** Same rule as Flutter PhotoService.uniqueTargetPath. */
+QString uniqueTargetPath(const QString &dir, const QString &fileName, const QString &excludePath = {});
+
 } // namespace LibraryOps

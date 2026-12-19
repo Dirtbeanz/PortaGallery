@@ -9,12 +9,13 @@ Android), folder scanner, JPEG EXIF date/orientation/dimensions/embedded
 thumbnail readers, and thumbnail cache. At startup the window loads the saved
 photo list from SQLite and shows it in the grid, then rescans in the background
 and updates the grid. The window picks a library folder, shows a thumbnail grid
-with zoom, hidden-folder toggle, and rescan. Double-click opens the viewer:
-previous/next, zoom and pan, keyboard shortcuts, JPEG EXIF info panel,
-rotation, favorite, and trash.
+with zoom, hidden-folder toggle, and rescan. Tabs add folder albums, virtual
+collections (create, rename, delete, add/remove photos), and a trash screen
+(restore and empty). Double-click opens the viewer: previous/next, zoom and
+pan, keyboard shortcuts, JPEG EXIF info panel, rotation, favorite, and trash.
 
 Not yet on Linux: HEIC/video dates, date edit and notes editor in viewer,
-albums/collections, search, bulk actions, trash screen, duplicates,
+favorites view, search, bulk actions, album rename/dissolve/delete, duplicates,
 import/export, map, video playback, AppImage.
 
 ## Build and test
