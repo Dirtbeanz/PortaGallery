@@ -3,22 +3,31 @@
 Native Linux app, C++20 + Qt 6 Widgets. See `native/docs/native-spec.md` for
 the shared rules.
 
-Current state: milestone 0 skeleton (empty window, app data paths helper).
+Current state: Linux milestone started. The engine is in place with Qt tests:
+app data paths, `config.json`, SQLite v9 database (same schema as Flutter and
+Android), folder scanner, JPEG EXIF date/orientation/dimensions/embedded
+thumbnail readers, and thumbnail cache. The window picks a library folder,
+scans it off the UI thread, and shows a thumbnail grid with zoom, hidden-folder
+toggle, rescan, and double-click to open in the system app.
+
+Not yet on Linux: HEIC/video dates, full viewer, albums/collections, trash,
+duplicates, import/export, map, video playback, AppImage.
 
 ## Build and test
 
-Requires Qt 6.4 or newer, CMake 3.21+, and a C++20 compiler.
+Requires Qt 6.4 or newer (Widgets, Concurrent, Test), SQLite 3 headers,
+CMake 3.21+, and a C++20 compiler.
 
 Debian/Ubuntu packages:
 
 ```sh
-sudo apt install build-essential cmake qt6-base-dev qt6-base-dev-tools libgl1-mesa-dev
+sudo apt install build-essential cmake qt6-base-dev qt6-base-dev-tools libgl1-mesa-dev libsqlite3-dev
 ```
 
 Arch Linux:
 
 ```sh
-sudo pacman -S --needed base-devel cmake qt6-base
+sudo pacman -S --needed base-devel cmake qt6-base sqlite
 ```
 
 ```sh

@@ -77,6 +77,27 @@ Status note: [x] items are done on Android unless marked otherwise.
 - [x] Dark/light theme
 - [ ] Linux keyboard shortcuts
 
+## Linux (Qt 6)
+
+Started after Android reached parity. Engine is done and tested with CTest.
+
+- [x] App data paths (`$XDG_DATA_HOME/com.photoalbum.photo_gallery`)
+- [x] `config.json` read/write, keeps unknown keys, atomic write
+- [x] SQLite v9 create, upgrade from older versions, reject newer, full read/write
+- [x] Folder scan: extension rules, hidden, `.nomedia`, `.trash`, symlinks
+- [x] JPEG EXIF dates (Original, Digitized, DateTime), orientation, dimensions
+- [x] Embedded EXIF thumbnail reader (JPEG)
+- [x] Thumbnail cache: FNV-1a key, 320 px, quality 70, embedded fast path, ratio check, atomic write
+- [x] Folder picker, background scan, thumbnail grid, 4 zoom levels, hidden toggle, rescan in the window
+- [ ] HEIC and video dates (Linux)
+- [ ] Cached startup from SQLite with background rescan (Linux)
+- [ ] Justified grid with true aspect ratio, date groups, sort (Linux)
+- [ ] Full viewer with info panel, rotate, date edit, notes, favorite, delete (Linux)
+- [ ] Favorites, albums, collections, search, bulk actions, trash (Linux)
+- [ ] Duplicates, import/export, settings, diagnostic log, drive banner, CSV report, map (Linux)
+- [ ] Video playback (libmpv), keyboard shortcuts (Linux)
+- [ ] AppImage packaging (Linux)
+
 ## Packaging
 
 - [ ] Android release build and signing

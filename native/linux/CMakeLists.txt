@@ -6,28 +6,50 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Test)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Concurrent Test)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(SQLITE3 REQUIRED IMPORTED_TARGET sqlite3)
+
+add_library(portagallery_core STATIC
+    src/apppaths.h
+    src/apppaths.cpp
+    src/configstore.h
+    src/configstore.cpp
+    src/database.h
+    src/database.cpp
+    src/exif.h
+    src/exif.cpp
+    src/mediatypes.h
+    src/mediatypes.cpp
+    src/scanner.h
+    src/scanner.cpp
+    src/thumbnails.h
+    src/thumbnails.cpp
+)
+target_include_directories(portagallery_core PUBLIC src)
+target_link_libraries(portagallery_core PUBLIC Qt6::Core Qt6::Gui PkgConfig::SQLITE3)
 
 qt_add_executable(portagallery
     src/main.cpp
     src/mainwindow.h
     src/mainwindow.cpp
-    src/apppaths.h
-    src/apppaths.cpp
 )
-
-target_link_libraries(portagallery PRIVATE Qt6::Widgets)
+target_link_libraries(portagallery PRIVATE portagallery_core Qt6::Widgets Qt6::Concurrent)
 
 install(TARGETS portagallery RUNTIME DESTINATION bin)
 
 enable_testing()
 
-qt_add_executable(tst_apppaths
-    tests/tst_apppaths.cpp
-    src/apppaths.h
-    src/apppaths.cpp
-)
-target_include_directories(tst_apppaths PRIVATE src)
-target_link_libraries(tst_apppaths PRIVATE Qt6::Core Qt6::Test)
+function(add_qt_test name)
+    qt_add_executable(${name} tests/${name}.cpp)
+    target_include_directories(${name} PRIVATE tests)
+    target_link_libraries(${name} PRIVATE portagallery_core Qt6::Test)
+    add_test(NAME ${name} COMMAND ${name})
+endfunction()
 
-add_test(NAME tst_apppaths COMMAND tst_apppaths)
+add_qt_test(tst_apppaths)
+add_qt_test(tst_configstore)
+add_qt_test(tst_database)
+add_qt_test(tst_exif)
+add_qt_test(tst_scanner)
+add_qt_test(tst_thumbnails)

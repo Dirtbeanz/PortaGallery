@@ -1,0 +1,28 @@
+#pragma once
+
+#include <QJsonObject>
+#include <QString>
+
+/**
+ * Reads and writes config.json in the app data folder. Keeps unknown keys.
+ * See native/docs/native-spec.md, section 3.2.
+ */
+class ConfigStore {
+public:
+    explicit ConfigStore(const QString &configFile);
+
+    void load();
+    bool saveLibraryPath(const QString &path);
+    bool saveShowHiddenFolders(bool value);
+
+    QString libraryPath;       ///< Empty when not set.
+    bool isConfigured = false; ///< Library path is set and the folder exists.
+    bool showHiddenFolders = false;
+    QString lastError;
+
+private:
+    QJsonObject loadMap() const;
+    bool saveMap(const QJsonObject &map);
+
+    QString m_file;
+};
