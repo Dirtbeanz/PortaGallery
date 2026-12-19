@@ -3,17 +3,21 @@
 Status: `[ ]` not started, `[~]` in progress, `[x]` done and tested.
 Android is built first. Linux follows after Android reaches full parity.
 
+Status note: [x] items are done on Android unless marked otherwise.
+
 ## Engine
 
-- [ ] Config file read/write (compatible `config.json`)
-- [ ] SQLite v9 open, migrate, read, write (shared schema)
-- [ ] Folder scan: extension rules, hidden, `.nomedia`, `.trash`, symlinks
-- [ ] EXIF date parse (JPEG, HEIC), video creation date, modified fallback
+- [x] Config file read/write (compatible `config.json`)
+- [x] SQLite v9 open, migrate, read, write (shared schema)
+- [x] Folder scan: extension rules, hidden, `.nomedia`, `.trash`, symlinks
+- [x] EXIF date parse (JPEG, HEIC) and video creation date
+- [ ] Modified-time fallback for files without a date
 - [ ] Date overrides
-- [ ] EXIF orientation and aspect ratio
-- [ ] Thumbnail cache (FNV-1a key, 320 px, quality 70, atomic, max 3 jobs)
-- [ ] Embedded EXIF thumbnail fast path
-- [ ] Thumbnail ratio check and regeneration
+- [~] EXIF orientation and aspect ratio (JPEG header reader done; HEIC/RAW sizes pending)
+- [x] Thumbnail cache (FNV-1a key, 320 px, quality 70, atomic, max 3 jobs)
+- [x] Embedded EXIF thumbnail fast path
+- [x] Thumbnail ratio check and regeneration
+- [ ] Android image decoder generator wired to the app (code added, not tested on a device)
 - [ ] Cached startup from SQLite, background rescan
 - [ ] Android drive picker and permissions
 - [ ] Linux folder picker
