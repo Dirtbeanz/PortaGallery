@@ -50,7 +50,7 @@ Status note: [x] items are done on Android unless marked otherwise.
 - [x] Tags and comments editor
 - [x] Favorite toggle, saved in the database
 - [x] Delete to trash with confirm dialog, saved in the database
-- [ ] Video playback (media3 / libmpv)
+- [x] Video playback (Android media3; Linux libmpv pending)
 - [ ] Open with system player (Linux)
 
 ## Organizing
@@ -65,16 +65,16 @@ Status note: [x] items are done on Android unless marked otherwise.
 
 ## Rest
 
-- [ ] Duplicate finder and cleanup
-- [ ] Import to album / root with date stamping
-- [ ] Export/download with unique name
-- [ ] Share (Android)
-- [ ] Backup CSV report
-- [ ] Settings screen (library, hidden folders, stats, about, rebuild thumbs)
-- [ ] Diagnostic log
-- [ ] Drive-missing banner and auto-rescan
-- [ ] Map view with GPS markers (online tiles)
-- [ ] Dark/light theme
+- [x] Duplicate finder and cleanup
+- [x] Import to album / root with date stamping
+- [x] Export/download with unique name
+- [x] Share (Android)
+- [x] Backup CSV report
+- [x] Settings screen (library, hidden folders, stats, about, rebuild thumbs)
+- [x] Diagnostic log
+- [x] Drive-missing banner and auto-rescan
+- [x] Map view with GPS markers (online tiles)
+- [x] Dark/light theme
 - [ ] Linux keyboard shortcuts
 
 ## Packaging

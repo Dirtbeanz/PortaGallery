@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import com.photoalbum.photo_gallery.data.metadata.ExifTags
 import com.photoalbum.photo_gallery.data.metadata.PhotoMetadata
 import com.photoalbum.photo_gallery.data.model.PhotoItem
+import com.photoalbum.photo_gallery.platform.VideoPlayerView
 import com.photoalbum.photo_gallery.ui.GalleryUiState
 import com.photoalbum.photo_gallery.ui.ViewerUiState
 import java.io.File
@@ -73,6 +74,9 @@ internal object ViewerTestTags {
     const val INFO = "viewer-info"
     const val DELETE = "viewer-delete"
     const val INFO_PANEL = "viewer-info-panel"
+    const val SHARE = "viewer-share"
+    const val DOWNLOAD = "viewer-download"
+    const val VIDEO = "viewer-video"
     const val EDIT_NOTES = "viewer-edit-notes"
     const val NOTES_TAGS = "viewer-notes-tags"
     const val NOTES_COMMENT = "viewer-notes-comment"
@@ -93,6 +97,8 @@ data class ViewerActions(
     val onRotate: (Int) -> Unit = {},
     val onDateTaken: (Long?) -> Unit = {},
     val onSaveNotes: (String, List<String>, String) -> Unit = { _, _, _ -> },
+    val onShare: (String) -> Unit = {},
+    val onDownload: (String) -> Unit = {},
     val onDelete: () -> Unit = {},
 )
 
@@ -237,6 +243,26 @@ internal fun ViewerContent(
                 contentPadding = PaddingValues(horizontal = 6.dp),
             ) {
                 Text("Trash", color = Color.White, fontSize = 12.sp)
+            }
+        }
+
+        Row(
+            modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(
+                onClick = { actions.onDownload(current.path) },
+                modifier = Modifier.testTag(ViewerTestTags.DOWNLOAD),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+            ) {
+                Text("⇩ Save", color = Color.White, fontSize = 12.sp)
+            }
+            TextButton(
+                onClick = { actions.onShare(current.path) },
+                modifier = Modifier.testTag(ViewerTestTags.SHARE),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+            ) {
+                Text("Share", color = Color.White, fontSize = 12.sp)
             }
         }
 
@@ -423,6 +449,13 @@ private fun ViewerPage(
 ) {
     val latestZoom by rememberUpdatedState(zoom)
     val latestOnZoom by rememberUpdatedState(onZoom)
+
+    if (photo.isVideo) {
+        Box(Modifier.fillMaxSize().testTag(ViewerTestTags.VIDEO), contentAlignment = Alignment.Center) {
+            VideoPlayerView(path = photo.path, modifier = Modifier.fillMaxSize())
+        }
+        return
+    }
 
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize().pointerInput(photo.path) {

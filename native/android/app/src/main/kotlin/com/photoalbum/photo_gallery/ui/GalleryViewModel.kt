@@ -1,6 +1,9 @@
 package com.photoalbum.photo_gallery.ui
 
 import android.app.Application
+import android.content.ContentResolver
+import android.net.Uri
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import androidx.lifecycle.AndroidViewModel
@@ -12,13 +15,20 @@ import com.photoalbum.photo_gallery.data.db.GalleryDatabase
 import com.photoalbum.photo_gallery.data.db.PhotoNote
 import com.photoalbum.photo_gallery.data.db.TrashEntry
 import com.photoalbum.photo_gallery.data.db.VirtualAlbum
+import com.photoalbum.photo_gallery.data.diagnostics.DiagnosticLog
+import com.photoalbum.photo_gallery.data.duplicates.DuplicateFinder
 import com.photoalbum.photo_gallery.data.metadata.DateResolver
+import com.photoalbum.photo_gallery.data.metadata.GpsReader
 import com.photoalbum.photo_gallery.data.metadata.JpegInspector
 import com.photoalbum.photo_gallery.data.model.PhotoItem
 import com.photoalbum.photo_gallery.data.organize.LibraryOps
+import com.photoalbum.photo_gallery.data.report.BackupReport
+import com.photoalbum.photo_gallery.data.scan.MediaTypes
 import com.photoalbum.photo_gallery.data.scan.Scanner
 import com.photoalbum.photo_gallery.data.thumb.ThumbnailCache
+import com.photoalbum.photo_gallery.data.transfer.PhotoTransfer
 import com.photoalbum.photo_gallery.data.trash.TrashManager
+import com.photoalbum.photo_gallery.platform.AndroidImporter
 import com.photoalbum.photo_gallery.platform.AndroidThumbnailGenerator
 import com.photoalbum.photo_gallery.ui.grid.DateGrouper
 import com.photoalbum.photo_gallery.ui.grid.DateSection
@@ -36,10 +46,12 @@ import java.io.File
 import java.nio.file.Files
 import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -71,10 +83,30 @@ data class GalleryUiState(
     val trashItems: List<TrashEntry> = emptyList(),
     val selectionMode: Boolean = false,
     val selectedPaths: Set<String> = emptySet(),
+    val showHiddenFolders: Boolean = false,
+    val driveMissing: Boolean = false,
+    val duplicateGroups: List<List<PhotoItem>> = emptyList(),
+    val duplicatesScanning: Boolean = false,
+    val duplicatesScanned: Int = 0,
+    val duplicatesTotal: Int = 0,
+    val duplicateSelected: Set<String> = emptySet(),
+    val mapPoints: List<MapPhoto> = emptyList(),
+    val mapScanning: Boolean = false,
+    val mapScanned: Int = 0,
+    val mapTotal: Int = 0,
+    val backupReport: BackupReportState? = null,
+    val notice: String? = null,
+    val thumbnailVersion: Int = 0,
 )
 
 /** Open viewer: the photo list in grid order plus the current index. */
 data class ViewerUiState(val photos: List<PhotoItem>, val index: Int)
+
+/** A photo with EXIF GPS location for the map screen. */
+data class MapPhoto(val photo: PhotoItem, val lat: Double, val lon: Double)
+
+/** Result of writing the CSV backup report. */
+data class BackupReportState(val path: String, val summary: BackupReport.Summary)
 
 /** Grid screen state: library scan, groups, sort, zoom, tabs, search and albums. */
 class GalleryViewModel @JvmOverloads constructor(
@@ -82,19 +114,25 @@ class GalleryViewModel @JvmOverloads constructor(
     private val scanLibrary: (File, Boolean) -> List<PhotoItem> = { root, hidden ->
         Scanner(hidden).scan(root)
     },
+    private val downloadDir: File =
+        app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: File(app.filesDir, "Downloads"),
+    private val watchIntervalMs: Long = 4000L,
 ) : AndroidViewModel(app) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val configStore = ConfigStore(File(app.filesDir, AppFiles.CONFIG_FILE))
     private val database = GalleryDatabase(File(app.filesDir, AppFiles.DATABASE_FILE))
+    private val diagnostics = DiagnosticLog(File(app.filesDir, "logs"))
     private val thumbnailCache = ThumbnailCache(
         File(app.filesDir, AppFiles.THUMBNAILS_DIR),
         AndroidThumbnailGenerator(),
     )
-    private val loader = ThumbnailLoader(maxWorkers = ThumbnailCache.MAX_CONCURRENT) { photo ->
-        val trusted = photo.aspectRatio.takeIf { it > 0.0 && it != 1.0 }
-        thumbnailCache.get(photo, trustedRatio = trusted)
-    }
+    private var loader: ThumbnailLoader = newLoader()
     private val rescanMutex = Mutex()
+
+    val logPath: String?
+        get() = diagnostics.logPath
+
+    val configFilePath: String = File(app.filesDir, AppFiles.CONFIG_FILE).path
 
     @Volatile
     private var showHiddenFolders = false
@@ -108,24 +146,34 @@ class GalleryViewModel @JvmOverloads constructor(
     private val _viewer = MutableStateFlow<ViewerUiState?>(null)
     val viewer: StateFlow<ViewerUiState?> = _viewer.asStateFlow()
 
-    init {
-        loader.onReady = { photo, file ->
-            // A generated thumbnail gives the real aspect ratio for tiles
-            // that still use the 1.0 placeholder.
-            val ratio = if (photo.aspectRatio == 1.0) {
-                JpegInspector.readDimensions(file)
-                    ?.let { it.width.toDouble() / it.height }
-                    ?.takeIf { it > 0.0 }
-            } else {
-                null
+    private fun newLoader(): ThumbnailLoader =
+        ThumbnailLoader(maxWorkers = ThumbnailCache.MAX_CONCURRENT) { photo ->
+            val trusted = photo.aspectRatio.takeIf { it > 0.0 && it != 1.0 }
+            thumbnailCache.get(photo, trustedRatio = trusted)
+        }.also { created ->
+            created.onReady = { photo, file ->
+                // A generated thumbnail gives the real aspect ratio for tiles
+                // that still use the 1.0 placeholder.
+                val ratio = if (photo.aspectRatio == 1.0) {
+                    JpegInspector.readDimensions(file)
+                        ?.let { it.width.toDouble() / it.height }
+                        ?.takeIf { it > 0.0 }
+                } else {
+                    null
+                }
+                mainHandler.post {
+                    if (ratio != null) updatePhotoAspect(photo.path, ratio)
+                    _thumbnails.update { it + (photo.path to file) }
+                }
             }
-            mainHandler.post {
-                if (ratio != null) updatePhotoAspect(photo.path, ratio)
-                _thumbnails.update { it + (photo.path to file) }
-            }
+            created.onFailed = { _ -> }
         }
-        loader.onFailed = { _ -> }
+
+    init {
+        diagnostics.start()
+        diagnostics.log("APP START")
         viewModelScope.launch(Dispatchers.IO) { loadLibrary() }
+        startDriveWatcher()
     }
 
     private suspend fun loadLibrary() = withContext(Dispatchers.IO) {
@@ -175,6 +223,7 @@ class GalleryViewModel @JvmOverloads constructor(
                 derive(
                     current.copy(
                         libraryPath = config.libraryPath,
+                        showHiddenFolders = config.showHiddenFolders,
                         rotationTurns = rotations,
                         favoritePaths = favorites,
                         dateOverrides = overrides,
@@ -185,7 +234,7 @@ class GalleryViewModel @JvmOverloads constructor(
                 )
             }
         }
-        if (!config.isConfigured) {
+        if (!config.hasLibrary) {
             publish(emptyList(), loading = false, configured = false, rescanning = false)
             return@withContext
         }
@@ -194,6 +243,17 @@ class GalleryViewModel @JvmOverloads constructor(
         val rootPrefix = root.path.trimEnd(File.separatorChar) + File.separatorChar
         val cachedInRoot = cached.orEmpty().filter {
             it.path.startsWith(rootPrefix) || it.path == root.path
+        }
+        if (!root.isDirectory) {
+            // Drive not mounted: keep the cached listing and show the banner.
+            publish(
+                cachedInRoot.map { applyOverride(it, overrides) },
+                loading = false,
+                configured = true,
+                rescanning = false,
+                driveMissing = true,
+            )
+            return@withContext
         }
         val cachedIndex = cachedInRoot.associateBy { it.path }
         val hadCache = cachedInRoot.isNotEmpty()
@@ -210,6 +270,39 @@ class GalleryViewModel @JvmOverloads constructor(
         }
         rescanMutex.withLock {
             runRescan(root, cachedIndex, overrides, publishPartial = !hadCache)
+        }
+    }
+
+    /** Checks the library folder at an interval and watches for a missing drive. */
+    private fun startDriveWatcher() {
+        viewModelScope.launch(Dispatchers.IO) {
+            var misses = 0
+            while (isActive) {
+                delay(watchIntervalMs)
+                val path = _state.value.libraryPath
+                if (path.isNullOrEmpty()) {
+                    misses = 0
+                    continue
+                }
+                val present = try {
+                    File(path).isDirectory
+                } catch (_: Exception) {
+                    true
+                }
+                if (present) {
+                    misses = 0
+                    if (_state.value.driveMissing) {
+                        mainHandler.post { _state.update { it.copy(driveMissing = false) } }
+                        rescanBlocking(path)
+                    }
+                } else {
+                    misses++
+                    if (misses >= 3 && !_state.value.driveMissing) {
+                        diagnostics.log("DRIVE missing path=$path")
+                        mainHandler.post { _state.update { it.copy(driveMissing = true) } }
+                    }
+                }
+            }
         }
     }
 
@@ -259,11 +352,18 @@ class GalleryViewModel @JvmOverloads constructor(
             null
         }
         if (scanned == null) {
+            diagnostics.log("SCAN skipped (library folder missing) library=${root.path}")
             mainHandler.post {
-                _state.update { it.copy(isLoading = false, isRescanning = false) }
+                _state.update { it.copy(isLoading = false, isRescanning = false, driveMissing = true) }
             }
             return
         }
+        diagnostics.recordScanSummary(
+            libraryPath = root.path,
+            scannedCount = scanned.size,
+            cacheCount = cachedIndex.size,
+            duplicateCount = 0,
+        )
         val result = ArrayList<PhotoItem>(scanned.size)
         for (item in scanned) {
             val old = cachedIndex[item.path]
@@ -285,8 +385,11 @@ class GalleryViewModel @JvmOverloads constructor(
         } catch (_: Exception) {
             emptySet()
         }
-        // Keep metadata for trashed files so restore brings it back.
-        val missing = cachedIndex.keys.filter { it !in scannedPaths && it !in trashedOriginals }
+        // Only clean metadata for files that are really gone: keep it for
+        // trashed files and for hidden files when hidden folders are off.
+        val missing = cachedIndex.keys.filter { path ->
+            path !in scannedPaths && path !in trashedOriginals && !File(path).exists()
+        }
         var collections: List<VirtualAlbum>? = null
         if (missing.isNotEmpty()) {
             try {
@@ -309,6 +412,7 @@ class GalleryViewModel @JvmOverloads constructor(
             configured = true,
             rescanning = false,
             folders = topLevelFolders(root),
+            driveMissing = false,
         )
     }
 
@@ -417,7 +521,12 @@ class GalleryViewModel @JvmOverloads constructor(
     // ---- Viewer ----
 
     fun openViewer(photo: PhotoItem) {
-        val photos = _state.value.sections.flatMap { it.photos }
+        val sectionsPhotos = _state.value.sections.flatMap { it.photos }
+        val photos = if (sectionsPhotos.any { it.path == photo.path }) {
+            sectionsPhotos
+        } else {
+            PhotoSorter.sort(_state.value.photos, _state.value.sortMode)
+        }
         val index = photos.indexOfFirst { it.path == photo.path }
         if (index < 0) return
         _viewer.value = ViewerUiState(photos, index)
@@ -571,24 +680,77 @@ class GalleryViewModel @JvmOverloads constructor(
 
     fun renameAlbum(albumPath: String, newName: String) {
         val rootPath = _state.value.libraryPath ?: return
+        val clean = newName.trim()
         launchIo {
-            val ok = LibraryOps(File(rootPath)).renameAlbum(albumPath, newName)
+            val root = File(rootPath)
+            val oldPrefix = File(root, albumPath).path.trimEnd(File.separatorChar) + File.separatorChar
+            val newAlbumPath = if (albumPath.contains('/')) {
+                albumPath.substringBeforeLast('/') + "/" + clean
+            } else {
+                clean
+            }
+            val newPrefix = File(root, newAlbumPath).path.trimEnd(File.separatorChar) + File.separatorChar
+            val moves = _state.value.photos
+                .filter { it.path.startsWith(oldPrefix) }
+                .associate { it.path to newPrefix + it.path.removePrefix(oldPrefix) }
+            val ok = LibraryOps(root).renameAlbum(albumPath, clean)
             if (!ok) return@launchIo
             mainHandler.post {
                 _state.update { current -> if (current.albumPath == albumPath) derive(current.copy(albumPath = null)) else current }
             }
-            rescanBlocking(rootPath)
+            migrateAndReload(rootPath, moves)
         }
     }
 
     fun dissolveAlbum(albumPath: String) {
         val rootPath = _state.value.libraryPath ?: return
         launchIo {
-            val moved = LibraryOps(File(rootPath)).dissolveAlbum(albumPath)
+            val moves = LibraryOps(File(rootPath)).dissolveAlbum(albumPath).toMap()
             mainHandler.post {
                 _state.update { current -> if (current.albumPath == albumPath) derive(current.copy(albumPath = null)) else current }
             }
-            if (moved > 0) rescanBlocking(rootPath)
+            if (moves.isNotEmpty()) migrateAndReload(rootPath, moves)
+        }
+    }
+
+    /** Copies moved file metadata to new paths, rescans, then refreshes state. */
+    private suspend fun migrateAndReload(rootPath: String, moves: Map<String, String>) {
+        if (moves.isNotEmpty()) {
+            try {
+                database.migratePaths(moves)
+            } catch (_: Exception) {
+            }
+        }
+        rescanBlocking(rootPath)
+        reloadMetadata()
+    }
+
+    /** Reloads path-keyed metadata after files moved, including an open collection. */
+    private suspend fun reloadMetadata() {
+        val favorites = try { database.favoritePaths() } catch (_: Exception) { emptySet() }
+        val notes = try { database.allNotes() } catch (_: Exception) { emptyMap() }
+        val overrides = try { database.dateOverrides() } catch (_: Exception) { emptyMap() }
+        val rotations = try { database.rotationOverrides() } catch (_: Exception) { emptyMap() }
+        val collections = try { database.virtualAlbums() } catch (_: Exception) { emptyList() }
+        val collectionId = _state.value.collectionId
+        val collectionPaths = if (collectionId != null) {
+            try { database.virtualAlbumItems(collectionId) } catch (_: Exception) { null }
+        } else {
+            null
+        }
+        mainHandler.post {
+            _state.update { current ->
+                derive(
+                    current.copy(
+                        favoritePaths = favorites,
+                        notes = notes,
+                        dateOverrides = overrides,
+                        rotationTurns = rotations,
+                        virtualAlbums = collections,
+                        collectionPaths = collectionPaths ?: current.collectionPaths,
+                    ),
+                )
+            }
         }
     }
 
@@ -841,11 +1003,11 @@ class GalleryViewModel @JvmOverloads constructor(
         val photos = _state.value.photos.filter { it.path in _state.value.selectedPaths }
         if (photos.isEmpty()) return
         launchIo {
-            LibraryOps(File(rootPath)).movePhotosToAlbum(photos, albumPath)
+            val moves = LibraryOps(File(rootPath)).movePhotosToAlbum(photos, albumPath).toMap()
             mainHandler.post {
                 _state.update { derive(it.copy(selectionMode = false, selectedPaths = emptySet())) }
             }
-            rescanBlocking(rootPath)
+            migrateAndReload(rootPath, moves)
         }
     }
 
@@ -874,14 +1036,17 @@ class GalleryViewModel @JvmOverloads constructor(
     fun restoreTrashItem(item: TrashEntry) {
         val rootPath = _state.value.libraryPath ?: return
         launchIo {
-            val ok = LibraryOps(File(rootPath)).restoreTrashItem(item)
-            if (!ok) return@launchIo
+            val target = LibraryOps(File(rootPath)).restoreTrashItem(item) ?: return@launchIo
             try {
                 database.removeTrashItems(listOf(item.trashedPath))
             } catch (_: Exception) {
             }
             refreshTrash()
-            rescanBlocking(rootPath)
+            if (target.path != item.originalPath) {
+                migrateAndReload(rootPath, mapOf(item.originalPath to target.path))
+            } else {
+                rescanBlocking(rootPath)
+            }
         }
     }
 
@@ -960,6 +1125,7 @@ class GalleryViewModel @JvmOverloads constructor(
         configured: Boolean,
         rescanning: Boolean,
         folders: List<String>? = null,
+        driveMissing: Boolean? = null,
     ) {
         mainHandler.post {
             _state.update { current ->
@@ -970,6 +1136,7 @@ class GalleryViewModel @JvmOverloads constructor(
                         configured = configured,
                         photos = photos,
                         topLevelFolders = folders ?: current.topLevelFolders,
+                        driveMissing = driveMissing ?: current.driveMissing,
                     ),
                 )
             }
@@ -1012,6 +1179,312 @@ class GalleryViewModel @JvmOverloads constructor(
 
     private fun sectionsFor(photos: List<PhotoItem>, mode: SortMode, zoom: Int): List<DateSection> =
         DateGrouper.buildSections(PhotoSorter.sort(photos, mode), mode, zoom)
+
+    // ---- Settings, import, export, report ----
+
+    fun setShowHiddenFolders(enabled: Boolean) {
+        launchIo {
+            try {
+                configStore.saveShowHiddenFolders(enabled)
+            } catch (_: Exception) {
+            }
+            showHiddenFolders = enabled
+            mainHandler.post {
+                _state.update {
+                    it.copy(
+                        showHiddenFolders = enabled,
+                        notice = if (enabled) "Hidden folders shown" else "Hidden folders hidden",
+                    )
+                }
+            }
+            val rootPath = _state.value.libraryPath ?: return@launchIo
+            rescanBlocking(rootPath)
+        }
+    }
+
+    /** Saves a new library path and rescans. Returns false for a missing folder. */
+    fun setLibraryPath(path: String): Boolean {
+        val clean = path.trim()
+        if (clean.isEmpty() || !File(clean).isDirectory) return false
+        launchIo {
+            try {
+                configStore.saveLibraryPath(clean)
+            } catch (_: Exception) {
+            }
+            mainHandler.post {
+                _state.update { current ->
+                    derive(
+                        current.copy(
+                            libraryPath = clean,
+                            configured = true,
+                            driveMissing = false,
+                            photos = emptyList(),
+                            topLevelFolders = emptyList(),
+                            albumPath = null,
+                            collectionId = null,
+                            collectionName = null,
+                            collectionPaths = emptySet(),
+                            selectionMode = false,
+                            selectedPaths = emptySet(),
+                            notice = "Library updated",
+                        ),
+                    )
+                }
+            }
+            rescanBlocking(clean)
+        }
+        return true
+    }
+
+    fun rebuildThumbnails(onDone: (Int) -> Unit = {}) {
+        launchIo {
+            var removed = 0
+            val dir = File(getApplication<Application>().filesDir, AppFiles.THUMBNAILS_DIR)
+            try {
+                dir.listFiles()?.forEach { file ->
+                    if (file.isFile && file.delete()) removed++
+                }
+            } catch (_: Exception) {
+            }
+            val old = loader
+            loader = newLoader()
+            old.close()
+            mainHandler.post {
+                _thumbnails.value = emptyMap()
+                _state.update {
+                    it.copy(
+                        notice = "Cleared $removed cached preview(s)",
+                        thumbnailVersion = it.thumbnailVersion + 1,
+                    )
+                }
+                onDone(removed)
+            }
+        }
+    }
+
+    fun importFiles(files: List<File>, subFolder: String?, onDone: (Int) -> Unit = {}) {
+        val rootPath = _state.value.libraryPath ?: return
+        launchIo {
+            val transfer = PhotoTransfer(File(rootPath))
+            var count = 0
+            for (file in files) {
+                if (!MediaTypes.isSupported(file.name)) continue
+                if (transfer.importFile(file, subFolder) != null) count++
+            }
+            if (count > 0) rescanBlocking(rootPath)
+            mainHandler.post {
+                _state.update { it.copy(notice = "Imported $count file(s)") }
+                onDone(count)
+            }
+        }
+    }
+
+    fun importUris(
+        resolver: ContentResolver,
+        uris: List<Uri>,
+        subFolder: String?,
+        onDone: (Int) -> Unit = {},
+    ) {
+        val rootPath = _state.value.libraryPath ?: return
+        launchIo {
+            val tempDir = File(getApplication<Application>().cacheDir, "import")
+            val files = uris.mapNotNull { uri -> AndroidImporter.copyToTemp(resolver, uri, tempDir) }
+            try {
+                val transfer = PhotoTransfer(File(rootPath))
+                var count = 0
+                for (file in files) {
+                    if (!MediaTypes.isSupported(file.name)) continue
+                    if (transfer.importFile(file, subFolder) != null) count++
+                }
+                if (count > 0) rescanBlocking(rootPath)
+                mainHandler.post {
+                    _state.update { it.copy(notice = "Imported $count file(s)") }
+                    onDone(count)
+                }
+            } finally {
+                files.forEach { it.delete() }
+            }
+        }
+    }
+
+    fun exportPhotos(paths: List<String>, onDone: (Int) -> Unit = {}) {
+        if (paths.isEmpty()) return
+        val dir = downloadDir
+        launchIo {
+            val transfer = PhotoTransfer(dir)
+            var count = 0
+            for (path in paths) {
+                if (transfer.exportFile(File(path), dir) != null) count++
+            }
+            mainHandler.post {
+                _state.update { it.copy(notice = "Downloaded $count file(s) to Downloads") }
+                onDone(count)
+            }
+        }
+    }
+
+    fun exportBackupReport(onDone: (BackupReportState?) -> Unit = {}) {
+        val photos = _state.value.photos
+        launchIo {
+            val target = try {
+                BackupReport.write(photos, File(downloadDir, "portagallery_report.csv"))
+            } catch (_: Exception) {
+                null
+            }
+            val result = if (target != null) {
+                BackupReportState(target.path, BackupReport.summary(photos))
+            } else {
+                null
+            }
+            mainHandler.post {
+                _state.update {
+                    it.copy(
+                        backupReport = result,
+                        notice = if (result != null) "Backup report saved" else "Could not save report",
+                    )
+                }
+                onDone(result)
+            }
+        }
+    }
+
+    fun clearBackupReport() {
+        _state.update { it.copy(backupReport = null) }
+    }
+
+    fun copyLogToDownloads(onDone: (File?) -> Unit = {}) {
+        val source = diagnostics.logPath?.let { File(it) }
+        val dir = downloadDir
+        launchIo {
+            val copied = try {
+                if (source != null && source.isFile) PhotoTransfer(dir).exportFile(source, dir) else null
+            } catch (_: Exception) {
+                null
+            }
+            mainHandler.post {
+                _state.update {
+                    it.copy(notice = if (copied != null) "Copied log to ${copied.path}" else "No log file yet")
+                }
+                onDone(copied)
+            }
+        }
+    }
+
+    fun clearNotice() {
+        _state.update { it.copy(notice = null) }
+    }
+
+    // ---- Duplicates ----
+
+    fun scanDuplicates() {
+        launchIo {
+            val photos = _state.value.photos
+            mainHandler.post {
+                _state.update {
+                    it.copy(
+                        duplicatesScanning = true,
+                        duplicateGroups = emptyList(),
+                        duplicateSelected = emptySet(),
+                        duplicatesScanned = 0,
+                        duplicatesTotal = 0,
+                    )
+                }
+            }
+            val groups = DuplicateFinder.findDuplicates(photos) { scanned, total ->
+                mainHandler.post {
+                    _state.update { it.copy(duplicatesScanned = scanned, duplicatesTotal = total) }
+                }
+            }
+            val preselect = groups.flatMap { it.drop(1) }.mapTo(HashSet()) { it.path }
+            mainHandler.post {
+                _state.update {
+                    it.copy(
+                        duplicateGroups = groups,
+                        duplicatesScanning = false,
+                        duplicateSelected = preselect,
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleDuplicateSelected(path: String) {
+        _state.update { current ->
+            val next = if (path in current.duplicateSelected) {
+                current.duplicateSelected - path
+            } else {
+                current.duplicateSelected + path
+            }
+            current.copy(duplicateSelected = next)
+        }
+    }
+
+    fun trashSelectedDuplicates() {
+        val rootPath = _state.value.libraryPath ?: return
+        val selected = _state.value.duplicateSelected
+        if (selected.isEmpty()) return
+        val photos = _state.value.duplicateGroups.flatten()
+            .filter { it.path in selected }
+            .distinctBy { it.path }
+        if (photos.isEmpty()) return
+        launchIo {
+            val count = TrashManager(File(rootPath), database::addTrashItems).moveToTrash(photos).size
+            refreshTrash()
+            mainHandler.post {
+                onPhotosTrashed(selected)
+                _state.update { current ->
+                    val remaining = current.duplicateGroups
+                        .map { group -> group.filterNot { it.path in selected } }
+                        .filter { it.size > 1 }
+                    current.copy(
+                        duplicateGroups = remaining,
+                        duplicateSelected = emptySet(),
+                        notice = "Moved $count item(s) to trash",
+                    )
+                }
+            }
+        }
+    }
+
+    // ---- Map ----
+
+    fun loadMapPoints() {
+        val photos = _state.value.photos.filter { !it.isVideo && GpsReader.isCandidate(it.path) }
+        launchIo {
+            mainHandler.post {
+                _state.update {
+                    it.copy(
+                        mapScanning = true,
+                        mapPoints = emptyList(),
+                        mapScanned = 0,
+                        mapTotal = photos.size,
+                    )
+                }
+            }
+            val points = ArrayList<MapPhoto>()
+            var scanned = 0
+            for (photo in photos) {
+                val geo = GpsReader.read(File(photo.path))
+                if (geo != null) points.add(MapPhoto(photo, geo.lat, geo.lon))
+                scanned++
+                if (scanned % 25 == 0 || scanned == photos.size) {
+                    val snapshot = ArrayList(points)
+                    val done = scanned
+                    mainHandler.post { _state.update { it.copy(mapPoints = snapshot, mapScanned = done) } }
+                }
+            }
+            mainHandler.post {
+                _state.update {
+                    it.copy(
+                        mapPoints = points,
+                        mapScanning = false,
+                        mapScanned = photos.size,
+                        mapTotal = photos.size,
+                    )
+                }
+            }
+        }
+    }
 
     override fun onCleared() {
         loader.close()

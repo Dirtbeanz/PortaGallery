@@ -692,6 +692,79 @@ class GalleryScreenTest {
     }
 
     @Test
+    fun moreTabOpensMenuAndSendsNavigationCallbacks() {
+        val calls = mutableListOf<String>()
+        val sections = listOf(DateSection("March 2024", listOf(photo("a.jpg"))))
+        compose.setContent {
+            PortaGalleryTheme {
+                GalleryContent(
+                    state(sections, zoom = 1),
+                    emptyMap(),
+                    GalleryActions(
+                        onImportPick = { calls.add("import") },
+                        onOpenMap = { calls.add("map") },
+                        onOpenDuplicates = { calls.add("duplicates") },
+                        onOpenSettings = { calls.add("settings") },
+                    ),
+                )
+            }
+        }
+        compose.onNodeWithTag(GridTestTags.MORE_TAB).assertIsDisplayed()
+
+        fun openAndClick(item: String) {
+            compose.onNodeWithTag(GridTestTags.MORE_TAB).performClick()
+            compose.onNodeWithText(item).performClick()
+        }
+        openAndClick("Import photos")
+        openAndClick("Map")
+        openAndClick("Find duplicates")
+        openAndClick("Settings")
+        assertEquals(listOf("import", "map", "duplicates", "settings"), calls)
+    }
+
+    @Test
+    fun driveMissingBannerShowsAndTapRescans() {
+        var rescans = 0
+        val sections = listOf(DateSection("March 2024", listOf(photo("a.jpg"))))
+        compose.setContent {
+            PortaGalleryTheme {
+                GalleryContent(
+                    state(sections, zoom = 1).copy(driveMissing = true),
+                    emptyMap(),
+                    GalleryActions(onRescan = { rescans++ }),
+                )
+            }
+        }
+        compose.onNodeWithTag(GridTestTags.DRIVE_BANNER).assertIsDisplayed()
+        compose.onNodeWithTag(GridTestTags.DRIVE_BANNER).performClick()
+        assertEquals(1, rescans)
+    }
+
+    @Test
+    fun selectionBarHasShareAndDownloadActions() {
+        val p = photo("a.jpg")
+        val calls = mutableListOf<String>()
+        compose.setContent {
+            PortaGalleryTheme {
+                GalleryContent(
+                    state(listOf(DateSection("March 2024", listOf(p))), zoom = 1).copy(
+                        selectionMode = true,
+                        selectedPaths = setOf(p.path),
+                    ),
+                    emptyMap(),
+                    GalleryActions(
+                        onShareSelected = { calls.add("share") },
+                        onExportSelected = { calls.add("download") },
+                    ),
+                )
+            }
+        }
+        compose.onNodeWithTag(GridTestTags.BULK_SHARE).performClick()
+        compose.onNodeWithTag(GridTestTags.BULK_DOWNLOAD).performClick()
+        assertEquals(listOf("share", "download"), calls)
+    }
+
+    @Test
     fun showsVideoBadgeAndPlaceholders() {
         compose.setContent {
             PortaGalleryTheme {

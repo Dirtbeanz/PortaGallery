@@ -1,6 +1,9 @@
 package com.photoalbum.photo_gallery.ui
 
 import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -11,6 +14,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,6 +36,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -40,6 +46,8 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -55,6 +63,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +73,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -71,9 +81,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.photoalbum.photo_gallery.BuildConfig
 import com.photoalbum.photo_gallery.data.db.TrashEntry
 import com.photoalbum.photo_gallery.data.db.VirtualAlbum
 import com.photoalbum.photo_gallery.data.model.PhotoItem
+import com.photoalbum.photo_gallery.platform.AndroidShare
+import com.photoalbum.photo_gallery.ui.duplicates.DuplicatesActions
+import com.photoalbum.photo_gallery.ui.duplicates.DuplicatesContent
+import com.photoalbum.photo_gallery.ui.map.MapActions
+import com.photoalbum.photo_gallery.ui.map.MapContent
+import com.photoalbum.photo_gallery.ui.settings.SettingsActions
+import com.photoalbum.photo_gallery.ui.settings.SettingsContent
 import com.photoalbum.photo_gallery.ui.grid.GridAnchor
 import com.photoalbum.photo_gallery.ui.grid.GridRow
 import com.photoalbum.photo_gallery.ui.grid.JustifiedLayout
@@ -135,6 +153,10 @@ internal object GridTestTags {
     const val DIALOG_INPUT = "dialog-input"
     const val DIALOG_CONFIRM = "dialog-confirm"
     const val DIALOG_CANCEL = "dialog-cancel"
+    const val MORE_TAB = "more-tab"
+    const val DRIVE_BANNER = "drive-banner"
+    const val BULK_SHARE = "bulk-share"
+    const val BULK_DOWNLOAD = "bulk-download"
 }
 
 /** Callbacks the grid screen sends up. Keeps the UI testable without a ViewModel. */
@@ -168,6 +190,13 @@ data class GalleryActions(
     val onDeleteAlbum: (String) -> Unit = {},
     val onRestoreTrash: (TrashEntry) -> Unit = {},
     val onEmptyTrash: () -> Unit = {},
+    val onImportPick: () -> Unit = {},
+    val onOpenMap: () -> Unit = {},
+    val onOpenDuplicates: () -> Unit = {},
+    val onOpenSettings: () -> Unit = {},
+    val onShareSelected: () -> Unit = {},
+    val onExportSelected: () -> Unit = {},
+    val onClearNotice: () -> Unit = {},
 )
 
 private data class NameDialog(
@@ -185,9 +214,17 @@ private data class ConfirmDialog(
 )
 
 @Composable
+fun galleryColorScheme(dark: Boolean): ColorScheme =
+    if (dark) {
+        darkColorScheme(primary = Color(0xFFD0BCFF), secondary = Color(0xFFCCC2DC))
+    } else {
+        lightColorScheme(primary = Color(0xFF6750A4), secondary = Color(0xFF625B71))
+    }
+
+@Composable
 fun PortaGalleryTheme(content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme(),
+        colorScheme = galleryColorScheme(isSystemInDarkTheme()),
         content = content,
     )
 }
@@ -197,8 +234,17 @@ fun GalleryScreen(viewModel: GalleryViewModel = viewModel()) {
     val state by viewModel.state.collectAsState()
     val thumbnails by viewModel.thumbnails.collectAsState()
     val viewer by viewModel.viewer.collectAsState()
+    val context = LocalContext.current
+    var screen by rememberSaveable { mutableStateOf("gallery") }
+    var pendingImport by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    val importPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) pendingImport = uris
+    }
 
-    if (viewer != null) {
+    val showViewer = viewer != null && (screen == "gallery" || screen == "map")
+    if (showViewer) {
         ViewerContent(
             state = state,
             viewer = viewer,
@@ -210,10 +256,52 @@ fun GalleryScreen(viewModel: GalleryViewModel = viewModel()) {
                 onDateTaken = viewModel::setDateTaken,
                 onSaveNotes = viewModel::saveNotes,
                 onDelete = viewModel::deleteCurrentFromViewer,
+                onShare = { path -> AndroidShare.share(context, listOf(File(path))) },
+                onDownload = { path -> viewModel.exportPhotos(listOf(path)) },
             ),
         )
-    } else {
-        GalleryContent(
+    } else when (screen) {
+        "settings" -> SettingsContent(
+            state = state,
+            configPath = viewModel.configFilePath,
+            logPath = viewModel.logPath,
+            versionLabel = "${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+            actions = SettingsActions(
+                onBack = { screen = "gallery" },
+                onSetLibraryPath = viewModel::setLibraryPath,
+                onToggleHidden = viewModel::setShowHiddenFolders,
+                onBackupReport = { viewModel.exportBackupReport() },
+                onDismissReport = viewModel::clearBackupReport,
+                onRescan = viewModel::rescan,
+                onRebuildThumbnails = { viewModel.rebuildThumbnails() },
+                onOpenDuplicates = {
+                    screen = "duplicates"
+                    viewModel.scanDuplicates()
+                },
+                onOpenGithub = { AndroidShare.openUrl(context, "https://github.com/Dirtbeanz/PortaGallery") },
+                onCopyLog = { viewModel.copyLogToDownloads() },
+                onClearNotice = viewModel::clearNotice,
+            ),
+        )
+        "duplicates" -> DuplicatesContent(
+            state = state,
+            actions = DuplicatesActions(
+                onBack = { screen = "gallery" },
+                onRescan = viewModel::scanDuplicates,
+                onToggle = viewModel::toggleDuplicateSelected,
+                onTrashSelected = viewModel::trashSelectedDuplicates,
+                onClearNotice = viewModel::clearNotice,
+            ),
+        )
+        "map" -> MapContent(
+            state = state,
+            actions = MapActions(
+                onBack = { screen = "gallery" },
+                onRescan = viewModel::loadMapPoints,
+                onPhotoClick = viewModel::openViewer,
+            ),
+        )
+        else -> GalleryContent(
             state = state,
             thumbnails = thumbnails,
             actions = GalleryActions(
@@ -246,7 +334,34 @@ fun GalleryScreen(viewModel: GalleryViewModel = viewModel()) {
                 onDeleteAlbum = viewModel::deleteAlbum,
                 onRestoreTrash = viewModel::restoreTrashItem,
                 onEmptyTrash = viewModel::emptyTrash,
+                onImportPick = { importPicker.launch(arrayOf("image/*", "video/*")) },
+                onOpenMap = {
+                    screen = "map"
+                    viewModel.loadMapPoints()
+                },
+                onOpenDuplicates = {
+                    screen = "duplicates"
+                    viewModel.scanDuplicates()
+                },
+                onOpenSettings = { screen = "settings" },
+                onShareSelected = {
+                    AndroidShare.share(context, state.selectedPaths.map { File(it) })
+                },
+                onExportSelected = { viewModel.exportPhotos(state.selectedPaths.toList()) },
+                onClearNotice = viewModel::clearNotice,
             ),
+        )
+    }
+
+    if (pendingImport.isNotEmpty()) {
+        ImportDialog(
+            albums = state.albums,
+            onPick = { subFolder ->
+                val uris = pendingImport
+                pendingImport = emptyList()
+                viewModel.importUris(context.contentResolver, uris, subFolder)
+            },
+            onDismiss = { pendingImport = emptyList() },
         )
     }
 }
@@ -265,6 +380,13 @@ internal fun GalleryContent(
     var confirmDialog by remember { mutableStateOf<ConfirmDialog?>(null) }
     var collectionChooser by remember { mutableStateOf(false) }
     var albumChooser by remember { mutableStateOf(false) }
+    var moreOpen by remember { mutableStateOf(false) }
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(state.notice) {
+        val notice = state.notice ?: return@LaunchedEffect
+        snackbar.showSnackbar(notice)
+        actions.onClearNotice()
+    }
 
     val albumPath = state.albumPath
     val collectionId = state.collectionId
@@ -276,6 +398,7 @@ internal fun GalleryContent(
 
     Scaffold(
         modifier = modifier,
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
                 navigationIcon = {
@@ -424,6 +547,8 @@ internal fun GalleryContent(
                     onCollection = { collectionChooser = true },
                     onRemove = actions.onBulkRemoveFromCollection,
                     onAlbum = { albumChooser = true },
+                    onShare = actions.onShareSelected,
+                    onDownload = actions.onExportSelected,
                     onTrash = {
                         confirmDialog = ConfirmDialog(
                             "Move to trash?",
@@ -450,11 +575,33 @@ internal fun GalleryContent(
                             ),
                         )
                     }
+                    NavigationBarItem(
+                        selected = false,
+                        onClick = { moreOpen = true },
+                        icon = { Text("⋯", fontSize = 18.sp) },
+                        label = { Text("More", fontSize = 11.sp) },
+                        modifier = Modifier.testTag(GridTestTags.MORE_TAB),
+                    )
                 }
             }
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
+            if (state.driveMissing) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth()
+                        .testTag(GridTestTags.DRIVE_BANNER)
+                        .clickable(onClick = actions.onRescan),
+                ) {
+                    Text(
+                        text = "Storage drive not connected or access not granted. Tap to retry.",
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+            }
             if (state.isRescanning) {
                 LinearProgressIndicator(
                     modifier = Modifier.fillMaxWidth().testTag(GridTestTags.RESCAN_PROGRESS),
@@ -590,6 +737,40 @@ internal fun GalleryContent(
             },
         )
     }
+
+    if (moreOpen) {
+        AlertDialog(
+            onDismissRequest = { moreOpen = false },
+            title = { Text("More") },
+            text = {
+                Column {
+                    TextButton(onClick = {
+                        moreOpen = false
+                        actions.onImportPick()
+                    }) { Text("Import photos") }
+                    TextButton(onClick = {
+                        moreOpen = false
+                        actions.onOpenMap()
+                    }) { Text("Map") }
+                    TextButton(onClick = {
+                        moreOpen = false
+                        actions.onOpenDuplicates()
+                    }) { Text("Find duplicates") }
+                    TextButton(onClick = {
+                        moreOpen = false
+                        actions.onOpenSettings()
+                    }) { Text("Settings") }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(
+                    onClick = { moreOpen = false },
+                    modifier = Modifier.testTag(GridTestTags.DIALOG_CANCEL),
+                ) { Text("Close") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -630,6 +811,7 @@ private fun ActionMenu(tag: String, items: List<Pair<String, () -> Unit>>) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SelectionBar(
     state: GalleryUiState,
@@ -639,17 +821,18 @@ private fun SelectionBar(
     onCollection: () -> Unit,
     onRemove: () -> Unit,
     onAlbum: () -> Unit,
+    onShare: () -> Unit,
+    onDownload: () -> Unit,
     onTrash: () -> Unit,
 ) {
     Surface(modifier = Modifier.fillMaxWidth().testTag(GridTestTags.SELECTION_BAR), tonalElevation = 4.dp) {
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.Center,
         ) {
             TextButton(onClick = onClear, modifier = Modifier.testTag(GridTestTags.BULK_CLEAR)) {
                 Text("✕ ${state.selectedPaths.size}")
             }
-            Spacer(Modifier.weight(1f))
             if (state.collectionId != null) {
                 TextButton(onClick = onRemove, modifier = Modifier.testTag(GridTestTags.BULK_REMOVE)) {
                     Text("Remove", fontSize = 12.sp)
@@ -663,6 +846,12 @@ private fun SelectionBar(
             }
             TextButton(onClick = onAlbum, modifier = Modifier.testTag(GridTestTags.BULK_ALBUM)) {
                 Text("Album", fontSize = 12.sp)
+            }
+            TextButton(onClick = onShare, modifier = Modifier.testTag(GridTestTags.BULK_SHARE)) {
+                Text("Share", fontSize = 12.sp)
+            }
+            TextButton(onClick = onDownload, modifier = Modifier.testTag(GridTestTags.BULK_DOWNLOAD)) {
+                Text("Save", fontSize = 12.sp)
             }
             TextButton(onClick = onTrash, modifier = Modifier.testTag(GridTestTags.BULK_TRASH)) {
                 Text("Trash", fontSize = 12.sp)
@@ -934,7 +1123,7 @@ private fun GalleryGrid(
                 }
             }
         }
-        LaunchedEffect(visiblePhotos) {
+        LaunchedEffect(visiblePhotos, state.thumbnailVersion) {
             actions.onVisiblePhotos(visiblePhotos)
         }
 

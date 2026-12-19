@@ -62,9 +62,10 @@ class ViewerScreenTest {
         state: GalleryUiState = galleryState(favorites = setOf(first.path)),
         viewerIndex: Int = 0,
         actions: ViewerActions = ViewerActions(),
+        viewerPhotos: List<PhotoItem> = listOf(first, second),
     ): androidx.compose.runtime.MutableState<ViewerUiState?> {
         val viewerState: androidx.compose.runtime.MutableState<ViewerUiState?> =
-            mutableStateOf(ViewerUiState(listOf(first, second), viewerIndex))
+            mutableStateOf(ViewerUiState(viewerPhotos, viewerIndex))
         compose.setContent {
             PortaGalleryTheme {
                 ViewerContent(state, viewerState.value, actions)
@@ -151,6 +152,32 @@ class ViewerScreenTest {
         assertEquals(2, dates.size)
         assertNotNull(dates[1])
         assertTrue(dates[1]!! > 0L)
+    }
+
+    @Test
+    fun shareAndDownloadButtonsSendCallbacks() {
+        val actions = mutableListOf<String>()
+        setViewerContent(actions = ViewerActions(
+            onShare = { actions.add("share:$it") },
+            onDownload = { actions.add("download:$it") },
+        ))
+        compose.onNodeWithTag(ViewerTestTags.SHARE).performClick()
+        compose.onNodeWithTag(ViewerTestTags.DOWNLOAD).performClick()
+        assertEquals(listOf("share:${first.path}", "download:${first.path}"), actions)
+    }
+
+    @Test
+    fun videoShowsPlayerInsteadOfImage() {
+        val video = PhotoItem(
+            path = "/fixture/clip.mp4",
+            name = "clip.mp4",
+            album = "",
+            sizeBytes = 100,
+            modifiedAtMs = 1_700_000_000_000L,
+            isVideo = true,
+        )
+        setViewerContent(state = galleryState(), viewerPhotos = listOf(video))
+        compose.onNodeWithTag(ViewerTestTags.VIDEO).assertExists()
     }
 
     @Test

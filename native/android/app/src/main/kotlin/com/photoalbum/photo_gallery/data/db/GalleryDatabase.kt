@@ -251,6 +251,51 @@ class GalleryDatabase(private val dbFile: File) {
         return out.ifEmpty { null }
     }
 
+    /**
+     * Moves metadata rows to new paths after a file move or rename, so
+     * favorites, notes, dates, rotations and collections stay with the file.
+     */
+    fun migratePaths(moves: Map<String, String>) {
+        if (moves.isEmpty()) return
+        val d = db()
+        d.inTransaction {
+            for ((oldPath, newPath) in moves) {
+                if (oldPath == newPath || oldPath.isEmpty() || newPath.isEmpty()) continue
+                movePathRows(d, "favorites", "path, added_at", "path", oldPath, newPath)
+                movePathRows(d, "notes", "path, tags, comment", "path", oldPath, newPath)
+                movePathRows(d, "date_overrides", "path, date_taken", "path", oldPath, newPath)
+                movePathRows(d, "rotation_overrides", "path, quarter_turns", "path", oldPath, newPath)
+                moveAlbumItems(d, oldPath, newPath)
+            }
+        }
+    }
+
+    private fun movePathRows(
+        d: SQLiteDatabase,
+        table: String,
+        columns: String,
+        keyColumn: String,
+        oldPath: String,
+        newPath: String,
+    ) {
+        val select = columns.split(',').joinToString(", ") { it.trim() }
+        val values = "?, " + select.substringAfter(", ")
+        d.execSQL(
+            "INSERT OR REPLACE INTO $table ($select) SELECT $values FROM $table WHERE $keyColumn = ?",
+            arrayOf(newPath, oldPath),
+        )
+        d.delete(table, "$keyColumn = ?", arrayOf(oldPath))
+    }
+
+    private fun moveAlbumItems(d: SQLiteDatabase, oldPath: String, newPath: String) {
+        d.execSQL(
+            "INSERT OR REPLACE INTO virtual_album_items (album_id, path) " +
+                "SELECT album_id, ? FROM virtual_album_items WHERE path = ?",
+            arrayOf(newPath, oldPath),
+        )
+        d.delete("virtual_album_items", "path = ?", arrayOf(oldPath))
+    }
+
     /** Removes rows for paths that no longer exist on disk. */
     fun removeMissingPaths(missingPaths: List<String>) {
         val d = db()

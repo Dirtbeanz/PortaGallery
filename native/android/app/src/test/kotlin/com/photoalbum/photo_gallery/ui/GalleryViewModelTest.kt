@@ -1,6 +1,7 @@
 package com.photoalbum.photo_gallery.ui
 
 import android.app.Application
+import android.net.Uri
 import android.os.Looper
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -100,6 +101,24 @@ class GalleryViewModelTest {
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T = GalleryViewModel(app, scan) as T
+            },
+        )[GalleryViewModel::class.java]
+        viewModel = vm
+        return vm
+    }
+
+    private fun createRestViewModel(
+        downloadDir: File,
+        watchIntervalMs: Long = 4000L,
+    ): GalleryViewModel {
+        val newStore = ViewModelStore()
+        store = newStore
+        val vm = ViewModelProvider(
+            newStore,
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                    GalleryViewModel(app, { root, hidden -> Scanner(hidden).scan(root) }, downloadDir, watchIntervalMs) as T
             },
         )[GalleryViewModel::class.java]
         viewModel = vm
@@ -813,5 +832,307 @@ class GalleryViewModelTest {
         waitUntil { dbTrash().isEmpty() && dbNote(b.path) == null && !dbFavorites().contains(b.path) }
         vm.rescan()
         waitUntil { !vm.state.value.isRescanning && vm.state.value.photos.size == 2 }
+    }
+
+    @Test
+    fun duplicatesScanPreselectsExtrasAndTrashCleanup() {
+        writeLibraryFiles()
+        val dir = File(libDir, "2024")
+        File(dir, "a_copy.jpg").writeBytes(File(dir, "a.jpg").readBytes())
+        configure()
+        val vm = createViewModel()
+        loadLibrary(vm)
+        assertEquals(4, vm.state.value.photos.size)
+
+        vm.scanDuplicates()
+        waitUntil { !vm.state.value.duplicatesScanning && vm.state.value.duplicateGroups.size == 1 }
+        val group = vm.state.value.duplicateGroups.single()
+        assertEquals(setOf("a.jpg", "a_copy.jpg"), group.map { it.name }.toSet())
+        assertEquals(1, vm.state.value.duplicateSelected.size)
+        assertEquals(group[1].path, vm.state.value.duplicateSelected.single())
+
+        // Select both copies, then move them to trash.
+        vm.toggleDuplicateSelected(group[0].path)
+        assertEquals(2, vm.state.value.duplicateSelected.size)
+        vm.trashSelectedDuplicates()
+        waitUntil {
+            val s = vm.state.value
+            s.duplicateGroups.isEmpty() && s.duplicateSelected.isEmpty() && s.trashItems.size == 2 && s.photos.size == 2
+        }
+        assertFalse(File(dir, "a.jpg").exists())
+        assertFalse(File(dir, "a_copy.jpg").exists())
+        assertEquals(2, dbTrash().size)
+        assertEquals("Moved 2 item(s) to trash", vm.state.value.notice)
+    }
+
+    @Test
+    fun importCopiesFilesToAlbumAndRootWithUniqueNames() {
+        writeLibraryFiles()
+        configure()
+        val downloads = File(app.filesDir, "rest-downloads").apply { mkdirs() }
+        val vm = createRestViewModel(downloads)
+        loadLibrary(vm)
+        val sources = File(libDir.parentFile, "import-src").apply { mkdirs() }
+        val src = File(sources, "new.jpg").apply {
+            writeBytes(TestFixtures.jpegWithDateAndDimensions("2024:04:05 10:00:00", 320, 240))
+        }
+        val txt = File(sources, "notes.txt").apply { writeText("skip") }
+
+        var done = -1
+        vm.importFiles(listOf(src, txt), "Trip") { done = it }
+        waitUntil { done == 1 && vm.state.value.photos.any { it.name == "new.jpg" && it.album == "Trip" } && !vm.state.value.isRescanning }
+        assertTrue(File(File(libDir, "Trip"), "new.jpg").isFile)
+        assertTrue(src.isFile)
+
+        // Import the same file again: unique name in the same album.
+        var second = -1
+        vm.importFiles(listOf(src), "Trip") { second = it }
+        waitUntil { second == 1 && File(File(libDir, "Trip"), "new_1.jpg").isFile }
+
+        // Import through a content URI into the library root.
+        var third = -1
+        vm.importUris(app.contentResolver, listOf(Uri.fromFile(src)), null) { third = it }
+        waitUntil { third == 1 && File(libDir, "new.jpg").isFile && !vm.state.value.isRescanning }
+        assertTrue(File(libDir, "new.jpg").isFile)
+        vm.clearNotice()
+        assertEquals(null, vm.state.value.notice)
+    }
+
+    @Test
+    fun exportNeverOverwritesAndBackupReportWritesCsv() {
+        writeLibraryFiles()
+        configure()
+        val downloads = File(app.filesDir, "rest-downloads").apply { mkdirs() }
+        val vm = createRestViewModel(downloads)
+        loadLibrary(vm)
+        val a = vm.state.value.photos.single { it.name == "a.jpg" }
+
+        var first = 0
+        vm.exportPhotos(listOf(a.path)) { first = it }
+        waitUntil { first == 1 && File(downloads, "a.jpg").isFile }
+        var second = 0
+        vm.exportPhotos(listOf(a.path)) { second = it }
+        waitUntil { second == 1 && File(downloads, "a_1.jpg").isFile }
+        assertEquals("Downloaded 1 file(s) to Downloads", vm.state.value.notice)
+
+        var reportDone = false
+        vm.exportBackupReport { reportDone = it != null }
+        waitUntil { reportDone && vm.state.value.backupReport != null }
+        val report = vm.state.value.backupReport!!
+        assertEquals(File(downloads, "portagallery_report.csv").path, report.path)
+        assertEquals(3, report.summary.total)
+        assertEquals(2, report.summary.photos)
+        assertEquals(1, report.summary.videos)
+        assertTrue(File(report.path).readText().startsWith("path,name,album,type,size_bytes,date_modified"))
+        vm.clearBackupReport()
+        assertEquals(null, vm.state.value.backupReport)
+    }
+
+    @Test
+    fun settingsChangeHiddenFoldersLibraryPathAndRebuildThumbnails() {
+        writeLibraryFiles()
+        val hidden = File(libDir, ".hidden.jpg").apply {
+            writeBytes(TestFixtures.jpegWithDateAndDimensions("2024:03:07 10:00:00", 200, 200))
+        }
+        configure()
+        val downloads = File(app.filesDir, "rest-downloads").apply { mkdirs() }
+        val vm = createRestViewModel(downloads)
+        loadLibrary(vm)
+        assertFalse(vm.state.value.showHiddenFolders)
+        assertTrue(vm.state.value.photos.none { it.path == hidden.path })
+
+        vm.setShowHiddenFolders(true)
+        waitUntil { vm.state.value.showHiddenFolders && vm.state.value.photos.any { it.path == hidden.path } && !vm.state.value.isRescanning }
+        assertTrue(ConfigStore(File(app.filesDir, AppFiles.CONFIG_FILE)).load().showHiddenFolders)
+
+        assertFalse(vm.setLibraryPath(""))
+        assertFalse(vm.setLibraryPath(File(libDir.parentFile, "missing-dir").path))
+        val other = File(libDir.parentFile, "other-lib").apply { mkdirs() }
+        File(other, "only.jpg").writeBytes(TestFixtures.jpegWithDateAndDimensions("2024:05:06 10:00:00", 200, 100))
+        assertTrue(vm.setLibraryPath(other.path))
+        waitUntil {
+            val s = vm.state.value
+            s.libraryPath == other.path && !s.isRescanning && s.photos.size == 1 && s.photos.single().name == "only.jpg"
+        }
+        assertEquals(other.path, ConfigStore(File(app.filesDir, AppFiles.CONFIG_FILE)).load().libraryPath)
+
+        val thumbs = File(app.filesDir, AppFiles.THUMBNAILS_DIR).apply { mkdirs() }
+        val cached = File(thumbs, "dummy.jpg").apply { writeText("x") }
+        var removed = -1
+        vm.rebuildThumbnails { removed = it }
+        waitUntil { removed >= 1 && !cached.exists() }
+        assertTrue(vm.state.value.thumbnailVersion >= 1)
+        assertEquals("Cleared $removed cached preview(s)", vm.state.value.notice)
+    }
+
+    @Test
+    fun driveMissingBannerAndAutoRescanWhenFolderReturns() {
+        writeLibraryFiles()
+        configure()
+        val downloads = File(app.filesDir, "rest-downloads").apply { mkdirs() }
+        val vm = createRestViewModel(downloads, watchIntervalMs = 50L)
+        loadLibrary(vm)
+        val saved = File(libDir, "keep.jpg").apply { writeText("will be deleted") }
+        assertTrue(saved.exists())
+
+        libDir.deleteRecursively()
+        vm.rescan()
+        waitUntil { vm.state.value.driveMissing && !vm.state.value.isRescanning }
+        // The listing stays on screen while the drive is away.
+        assertEquals(3, vm.state.value.photos.size)
+
+        File(libDir, "2024").mkdirs()
+        File(File(libDir, "2024"), "back.jpg")
+            .writeBytes(TestFixtures.jpegWithDateAndDimensions("2024:06:07 10:00:00", 300, 200))
+        waitUntil {
+            val s = vm.state.value
+            !s.driveMissing && !s.isRescanning && s.photos.size == 1 && s.photos.single().name == "back.jpg"
+        }
+    }
+
+    @Test
+    fun diagnosticLogAndMapPointsWorkEndToEnd() {
+        writeLibraryFiles()
+        val dir = File(libDir, "2024")
+        File(dir, "gps.jpg").writeBytes(TestFixtures.jpegWithMetadata(lat = 48.8566, lon = 2.3522))
+        configure()
+        val downloads = File(app.filesDir, "rest-downloads").apply { mkdirs() }
+        val vm = createRestViewModel(downloads)
+        loadLibrary(vm)
+
+        val logPath = vm.logPath
+        assertNotNull(logPath)
+        waitUntil { File(logPath!!).readText().contains("SCAN library=${libDir.path}") }
+        var copied: File? = null
+        vm.copyLogToDownloads { copied = it }
+        waitUntil { copied != null && File(downloads, File(logPath!!).name).isFile }
+
+        vm.loadMapPoints()
+        waitUntil { !vm.state.value.mapScanning && vm.state.value.mapPoints.size == 1 }
+        val point = vm.state.value.mapPoints.single()
+        assertEquals("gps.jpg", point.photo.name)
+        assertEquals(48.8566, point.lat, 0.01)
+        assertEquals(2.3522, point.lon, 0.01)
+
+        // Map opens the viewer even when the current tab has no grid sections.
+        vm.setTab(GalleryTab.ALBUMS)
+        assertTrue(vm.state.value.sections.isEmpty())
+        vm.openViewer(point.photo)
+        assertEquals("gps.jpg", vm.viewer.value!!.photos[vm.viewer.value!!.index].name)
+    }
+
+    @Test
+    fun moveToAlbumKeepsMetadataWithThePhoto() {
+        writeLibraryFiles()
+        configure()
+        val vm = createViewModel()
+        loadLibrary(vm)
+        val a = vm.state.value.photos.single { it.name == "a.jpg" }
+        vm.saveNotes(a.path, listOf("keep"), "note")
+        vm.toggleFavorite(a.path)
+        vm.createCollection("Trip")
+        waitUntil { vm.state.value.virtualAlbums.any { it.name == "Trip" } && dbNote(a.path) != null && dbFavorites().contains(a.path) }
+        val collectionId = vm.state.value.virtualAlbums.single().id
+        vm.addToCollection(collectionId, listOf(a.path))
+        waitUntil { vm.state.value.virtualAlbums.single().count == 1 }
+        readDb { it.setRotationOverride(a.path, 2) }
+        // Restart so the rotation override is loaded into state.
+        store?.clear()
+        val vm2 = createViewModel()
+        loadLibrary(vm2)
+        assertEquals(2, vm2.state.value.rotationTurns[a.path])
+
+        vm2.enterSelection(a.path)
+        vm2.moveSelectedToAlbum("Moved")
+        val newPath = File(File(libDir, "Moved"), "a.jpg").path
+        waitUntil {
+            val s = vm2.state.value
+            !s.isRescanning && s.photos.any { it.path == newPath } && s.notes.containsKey(newPath) &&
+                newPath in s.favoritePaths && s.rotationTurns[newPath] == 2
+        }
+        assertEquals("note", vm2.state.value.notes[newPath]?.comment)
+        assertEquals(listOf("keep"), vm2.state.value.notes[newPath]?.tags)
+        assertEquals("note", dbNote(newPath)?.comment)
+        assertEquals(null, dbNote(a.path))
+        assertTrue(dbFavorites().contains(newPath))
+        assertFalse(dbFavorites().contains(a.path))
+        assertEquals(2, readDb { it.rotationOverrides()[newPath] })
+        assertEquals(setOf(newPath), readDb { it.virtualAlbumItems(collectionId) })
+    }
+
+    @Test
+    fun albumRenameAndDissolveKeepMetadata() {
+        writeLibraryFiles()
+        configure()
+        val vm = createViewModel()
+        loadLibrary(vm)
+        val a = vm.state.value.photos.single { it.name == "a.jpg" }
+        vm.saveNotes(a.path, listOf("tag"), "comment")
+        vm.toggleFavorite(a.path)
+        waitUntil { dbNote(a.path) != null && dbFavorites().contains(a.path) }
+
+        vm.renameAlbum("2024", "Trip")
+        val renamed = File(File(libDir, "Trip"), "a.jpg").path
+        waitUntil {
+            val s = vm.state.value
+            !s.isRescanning && s.photos.any { it.path == renamed } && s.notes.containsKey(renamed)
+        }
+        assertEquals("comment", vm.state.value.notes[renamed]?.comment)
+        assertTrue(renamed in vm.state.value.favoritePaths)
+        assertEquals("comment", dbNote(renamed)?.comment)
+        assertTrue(dbFavorites().contains(renamed))
+
+        vm.dissolveAlbum("Trip")
+        val atRoot = File(libDir, "a.jpg").path
+        waitUntil {
+            val s = vm.state.value
+            !s.isRescanning && s.photos.any { it.path == atRoot } && s.notes.containsKey(atRoot)
+        }
+        assertEquals("comment", vm.state.value.notes[atRoot]?.comment)
+        assertTrue(atRoot in vm.state.value.favoritePaths)
+        assertEquals("comment", dbNote(atRoot)?.comment)
+    }
+
+    @Test
+    fun restoreWithNameClashMovesMetadataAndHiddenToggleKeepsMetadata() {
+        writeLibraryFiles()
+        configure()
+        val vm = createViewModel()
+        loadLibrary(vm)
+        val a = vm.state.value.photos.single { it.name == "a.jpg" }
+        vm.saveNotes(a.path, listOf("x"), "note")
+        vm.toggleFavorite(a.path)
+        waitUntil { dbNote(a.path) != null && dbFavorites().contains(a.path) }
+        vm.enterSelection(a.path)
+        vm.deleteSelectedToTrash()
+        waitUntil { vm.state.value.trashItems.size == 1 }
+        // A new file takes the original name before restore.
+        File(File(libDir, "2024"), "a.jpg")
+            .writeBytes(TestFixtures.jpegWithDateAndDimensions("2024:03:08 10:00:00", 300, 200))
+        val item = vm.state.value.trashItems.single()
+        vm.restoreTrashItem(item)
+        val restored = File(File(libDir, "2024"), "a_1.jpg").path
+        waitUntil {
+            val s = vm.state.value
+            !s.isRescanning && s.trashItems.isEmpty() && s.notes.containsKey(restored) && restored in s.favoritePaths
+        }
+        assertEquals("note", vm.state.value.notes[restored]?.comment)
+        assertEquals("note", dbNote(restored)?.comment)
+        assertEquals(null, dbNote(a.path))
+
+        // Hidden folders on, favorite a hidden file, then hide again: metadata stays.
+        val hidden = File(libDir, ".secret.jpg").apply {
+            writeBytes(TestFixtures.jpegWithDateAndDimensions("2024:03:09 10:00:00", 200, 200))
+        }
+        vm.setShowHiddenFolders(true)
+        waitUntil { !vm.state.value.isRescanning && vm.state.value.photos.any { it.path == hidden.path } }
+        vm.toggleFavorite(hidden.path)
+        vm.saveNotes(hidden.path, listOf("h"), "hidden note")
+        waitUntil { dbNote(hidden.path) != null && dbFavorites().contains(hidden.path) }
+        vm.setShowHiddenFolders(false)
+        waitUntil { !vm.state.value.isRescanning && vm.state.value.photos.none { it.path == hidden.path } }
+        assertTrue(dbFavorites().contains(hidden.path))
+        assertEquals("hidden note", dbNote(hidden.path)?.comment)
+        assertTrue(hidden.path in vm.state.value.favoritePaths)
     }
 }

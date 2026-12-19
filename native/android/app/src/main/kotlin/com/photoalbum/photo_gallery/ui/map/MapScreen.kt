@@ -1,0 +1,209 @@
+package com.photoalbum.photo_gallery.ui.map
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.photoalbum.photo_gallery.data.model.PhotoItem
+import com.photoalbum.photo_gallery.platform.AndroidOsmTiles
+import com.photoalbum.photo_gallery.ui.GalleryUiState
+import kotlin.math.roundToInt
+
+internal object MapTestTags {
+    const val MAP = "map-canvas"
+    const val MARKER = "map-marker"
+    const val BACK = "map-back"
+    const val RESCAN = "map-rescan"
+    const val PROGRESS = "map-progress"
+    const val EMPTY = "map-empty"
+}
+
+data class MapActions(
+    val onBack: () -> Unit = {},
+    val onRescan: () -> Unit = {},
+    val onPhotoClick: (PhotoItem) -> Unit = {},
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun MapContent(
+    state: GalleryUiState,
+    actions: MapActions,
+    modifier: Modifier = Modifier,
+    tileLoader: suspend (z: Int, x: Int, y: Int) -> ImageBitmap? = { z, x, y ->
+        AndroidOsmTiles.fetchTile(z, x, y)
+    },
+) {
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            TopAppBar(
+                navigationIcon = {
+                    Box(
+                        modifier = Modifier.clickable(onClick = actions.onBack)
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag(MapTestTags.BACK),
+                    ) { Text("←", fontSize = 20.sp, color = MaterialTheme.colorScheme.onSurface) }
+                },
+                title = { Text("Map") },
+                actions = {
+                    Box(
+                        modifier = Modifier.clickable(enabled = !state.mapScanning, onClick = actions.onRescan)
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag(MapTestTags.RESCAN),
+                    ) { Text("↻", fontSize = 18.sp, color = MaterialTheme.colorScheme.primary) }
+                },
+            )
+        },
+    ) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding)) {
+            if (state.mapScanning) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().testTag(MapTestTags.PROGRESS),
+                )
+            }
+            if (state.mapPoints.isEmpty() && !state.mapScanning) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "No photos with location data",
+                        modifier = Modifier.testTag(MapTestTags.EMPTY),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                MapViewport(state, actions, tileLoader)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MapViewport(
+    state: GalleryUiState,
+    actions: MapActions,
+    tileLoader: suspend (z: Int, x: Int, y: Int) -> ImageBitmap?,
+) {
+    val density = LocalDensity.current
+    val centerState = remember { mutableStateOf(GeoCoord(20.0, 0.0)) }
+    val zoomState = remember { mutableStateOf(4.0) }
+    var focused by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.mapPoints) {
+        if (!focused && state.mapPoints.isNotEmpty()) {
+            val first = state.mapPoints.first()
+            centerState.value = GeoCoord(first.lat, first.lon)
+            zoomState.value = 6.0
+            focused = true
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxSize().background(Color(0xFF1B1B1F))
+            .testTag(MapTestTags.MAP)
+            .pointerInput(Unit) {
+                detectTransformGestures { centroid, pan, zoomChange, _ ->
+                    val widthPx = size.width.toDouble()
+                    val heightPx = size.height.toDouble()
+                    val oldZoom = zoomState.value
+                    val newZoom = MapProjection.clampZoom(oldZoom * zoomChange)
+                    var center = MapProjection.zoomAround(
+                        centerState.value, oldZoom, newZoom,
+                        centroid.x.toDouble(), centroid.y.toDouble(), widthPx, heightPx,
+                    )
+                    center = MapProjection.pan(center, pan.x.toDouble(), pan.y.toDouble(), newZoom)
+                    centerState.value = center
+                    zoomState.value = newZoom
+                }
+            },
+    ) {
+        val widthPx = constraints.maxWidth.toFloat()
+        val heightPx = constraints.maxHeight.toFloat()
+        val center = centerState.value
+        val zoom = zoomState.value
+        val tiles = remember(center, zoom, widthPx, heightPx) {
+            MapProjection.visibleTiles(center, zoom, widthPx.toDouble(), heightPx.toDouble())
+        }
+        val bitmaps = remember { mutableStateMapOf<MapTile, ImageBitmap>() }
+        LaunchedEffect(tiles) {
+            for (tile in tiles) {
+                if (bitmaps.containsKey(tile)) continue
+                val bitmap = try {
+                    tileLoader(tile.zoom, tile.x, tile.y)
+                } catch (_: Exception) {
+                    null
+                }
+                if (bitmap != null) bitmaps[tile] = bitmap
+            }
+        }
+
+        for (tile in tiles) {
+            val bitmap = bitmaps[tile] ?: continue
+            val (pos, tilePx) = MapProjection.tileRect(
+                tile, center, zoom, widthPx.toDouble(), heightPx.toDouble(),
+            )
+            val sizeDp = (tilePx / density.density).dp
+            Image(
+                bitmap = bitmap,
+                contentDescription = null,
+                contentScale = ContentScale.FillBounds,
+                modifier = Modifier.offset {
+                    IntOffset(pos.x.roundToInt(), pos.y.roundToInt())
+                }.size(sizeDp),
+            )
+        }
+
+        for (point in state.mapPoints) {
+            val screen = MapProjection.toScreen(
+                point.lat, point.lon, center, zoom,
+                widthPx.toDouble(), heightPx.toDouble(),
+            )
+            if (screen.x !in -48.0..(widthPx + 48.0) || screen.y !in -48.0..(heightPx + 48.0)) continue
+            Box(
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            (screen.x - 16 * density.density).roundToInt(),
+                            (screen.y - 30 * density.density).roundToInt(),
+                        )
+                    }
+                    .size(32.dp)
+                    .clickable { actions.onPhotoClick(point.photo) }
+                    .testTag(MapTestTags.MARKER),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("📍", fontSize = 22.sp)
+            }
+        }
+    }
+}

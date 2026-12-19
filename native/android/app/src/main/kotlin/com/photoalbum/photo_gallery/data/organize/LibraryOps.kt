@@ -37,17 +37,17 @@ class LibraryOps(private val libraryRoot: File) {
         return source.renameTo(target)
     }
 
-    /** Move files in an album folder to the library root and delete the folder. Returns moved count. */
-    fun dissolveAlbum(albumPath: String): Int {
-        if (albumPath.isEmpty()) return 0
+    /** Moves files in an album folder to the root. Returns old path to new path pairs. */
+    fun dissolveAlbum(albumPath: String): List<Pair<String, String>> {
+        if (albumPath.isEmpty()) return emptyList()
         val dir = File(libraryRoot, albumPath)
-        if (!dir.isDirectory) return 0
-        var moved = 0
+        if (!dir.isDirectory) return emptyList()
+        val moves = mutableListOf<Pair<String, String>>()
         for (entry in dir.listFiles().orEmpty()) {
             if (!entry.isFile) continue
             try {
                 val target = uniqueTargetPath(libraryRoot, entry.name)
-                if (entry.renameTo(target)) moved++
+                if (entry.renameTo(target)) moves.add(entry.path to target.path)
             } catch (_: Exception) {
             }
         }
@@ -56,38 +56,38 @@ class LibraryOps(private val libraryRoot: File) {
             dir.delete()
         } catch (_: Exception) {
         }
-        return moved
+        return moves
     }
 
-    /** Move photos into an album folder ("" for the library root). Returns moved count. */
-    fun movePhotosToAlbum(photos: List<PhotoItem>, albumPath: String): Int {
+    /** Moves photos into an album folder ("" for root). Returns old path to new path pairs. */
+    fun movePhotosToAlbum(photos: List<PhotoItem>, albumPath: String): List<Pair<String, String>> {
         val targetDir = if (albumPath.isEmpty()) libraryRoot else File(libraryRoot, albumPath)
-        if (!targetDir.isDirectory && !targetDir.mkdirs() && !targetDir.isDirectory) return 0
-        var moved = 0
+        if (!targetDir.isDirectory && !targetDir.mkdirs() && !targetDir.isDirectory) return emptyList()
+        val moves = mutableListOf<Pair<String, String>>()
         for (photo in photos) {
             try {
                 val source = File(photo.path)
                 if (!source.isFile) continue
                 val target = uniqueTargetPath(targetDir, photo.name, excludePath = photo.path)
-                if (source.renameTo(target)) moved++
+                if (source.renameTo(target)) moves.add(photo.path to target.path)
             } catch (_: Exception) {
             }
         }
-        return moved
+        return moves
     }
 
-    /** Move a trashed file back to its original folder. Returns true when the file was moved. */
-    fun restoreTrashItem(item: TrashEntry): Boolean {
+    /** Moves a trashed file back to its original folder. Returns the restored file, or null. */
+    fun restoreTrashItem(item: TrashEntry): File? {
         val source = File(item.trashedPath)
-        if (!source.isFile) return false
+        if (!source.isFile) return null
         val original = File(item.originalPath)
-        val dir = original.parentFile ?: return false
-        if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) return false
+        val dir = original.parentFile ?: return null
+        if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) return null
         val target = uniqueTargetPath(dir, original.name)
         return try {
-            source.renameTo(target)
+            if (source.renameTo(target)) target else null
         } catch (_: Exception) {
-            false
+            null
         }
     }
 }

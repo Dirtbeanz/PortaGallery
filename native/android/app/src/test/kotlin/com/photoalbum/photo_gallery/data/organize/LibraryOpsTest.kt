@@ -7,6 +7,7 @@ import java.nio.file.Files
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -76,13 +77,15 @@ class LibraryOpsTest {
         File(dir, "a.jpg").writeText("dup")
         File(dir, "b.jpg").writeText("b")
 
-        assertEquals(2, ops.dissolveAlbum("2024"))
+        val moves = ops.dissolveAlbum("2024")
+        assertEquals(2, moves.size)
+        assertEquals(File(dir, "a.jpg").path to File(root, "a_1.jpg").path, moves.single { it.first.endsWith("a.jpg") })
         assertFalse(dir.exists())
         assertEquals("root", File(root, "a.jpg").readText())
         assertEquals("dup", File(root, "a_1.jpg").readText())
         assertEquals("b", File(root, "b.jpg").readText())
-        assertEquals(0, ops.dissolveAlbum(""))
-        assertEquals(0, ops.dissolveAlbum("Missing"))
+        assertTrue(ops.dissolveAlbum("").isEmpty())
+        assertTrue(ops.dissolveAlbum("Missing").isEmpty())
     }
 
     @Test
@@ -93,7 +96,7 @@ class LibraryOpsTest {
         val nested = File(dir, "Trip").apply { mkdirs() }
         File(nested, "b.jpg").writeText("b")
 
-        assertEquals(1, ops.dissolveAlbum("2024"))
+        assertEquals(1, ops.dissolveAlbum("2024").size)
         assertTrue(File(root, "a.jpg").isFile)
         assertEquals("b", File(nested, "b.jpg").readText())
     }
@@ -107,7 +110,9 @@ class LibraryOpsTest {
         File(root, "Trip").mkdirs()
         File(root, "Trip/a.jpg").writeText("existing")
 
-        assertEquals(2, ops.movePhotosToAlbum(listOf(photo(a), photo(b)), "Trip"))
+        val moved = ops.movePhotosToAlbum(listOf(photo(a), photo(b)), "Trip")
+        assertEquals(2, moved.size)
+        assertEquals(a.path to File(root, "Trip/a_1.jpg").path, moved.single { it.first == a.path })
         assertFalse(a.exists())
         assertFalse(b.exists())
         assertEquals("existing", File(root, "Trip/a.jpg").readText())
@@ -115,11 +120,11 @@ class LibraryOpsTest {
         assertEquals("b", File(root, "Trip/b.jpg").readText())
 
         // Move back to root; name clash with self must not rename.
-        assertEquals(1, ops.movePhotosToAlbum(listOf(photo(File(root, "Trip/b.jpg"))), ""))
+        assertEquals(1, ops.movePhotosToAlbum(listOf(photo(File(root, "Trip/b.jpg"))), "").size)
         assertEquals("b", File(root, "b.jpg").readText())
 
         val nested = File(root, "Trip/b.jpg").apply { writeText("c") }
-        assertEquals(1, ops.movePhotosToAlbum(listOf(photo(nested)), "New/Nested"))
+        assertEquals(1, ops.movePhotosToAlbum(listOf(photo(nested)), "New/Nested").size)
         assertTrue(File(root, "New/Nested/b.jpg").isFile)
     }
 
@@ -131,21 +136,21 @@ class LibraryOpsTest {
         val trashed = File(trash, "123_a.jpg").apply { writeText("trashed") }
         val item = TrashEntry(trashed.path, File(dir, "a.jpg").path, 123L)
 
-        assertTrue(ops.restoreTrashItem(item))
+        assertEquals(File(dir, "a.jpg").path, ops.restoreTrashItem(item)?.path)
         assertFalse(trashed.exists())
         assertEquals("trashed", File(dir, "a.jpg").readText())
 
         // Clash with an existing file gets a unique name.
         val trashed2 = File(trash, "124_a.jpg").apply { writeText("second") }
         val item2 = TrashEntry(trashed2.path, File(dir, "a.jpg").path, 124L)
-        assertTrue(ops.restoreTrashItem(item2))
+        assertEquals(File(dir, "a_1.jpg").path, ops.restoreTrashItem(item2)?.path)
         assertEquals("second", File(dir, "a_1.jpg").readText())
 
         // Missing source and missing original folder.
-        assertFalse(ops.restoreTrashItem(TrashEntry(File(trash, "gone.jpg").path, File(dir, "gone.jpg").path, 1L)))
+        assertNull(ops.restoreTrashItem(TrashEntry(File(trash, "gone.jpg").path, File(dir, "gone.jpg").path, 1L)))
         val trashed3 = File(trash, "125_x.jpg").apply { writeText("x") }
         val goneDir = File(root, "GoneFolder")
-        assertTrue(ops.restoreTrashItem(TrashEntry(trashed3.path, File(goneDir, "x.jpg").path, 125L)))
+        assertEquals(File(goneDir, "x.jpg").path, ops.restoreTrashItem(TrashEntry(trashed3.path, File(goneDir, "x.jpg").path, 125L))?.path)
         assertEquals("x", File(goneDir, "x.jpg").readText())
     }
 }
