@@ -6,10 +6,12 @@ the shared rules.
 Current state: Linux milestone in progress. The engine is in place with Qt tests:
 app data paths, `config.json`, SQLite v9 database (same schema as Flutter and
 Android), folder scanner, JPEG EXIF date/orientation/dimensions/embedded
-thumbnail readers, and thumbnail cache. The window picks a library folder,
-scans it off the UI thread, and shows a thumbnail grid with zoom, hidden-folder
-toggle, and rescan. Double-click opens the viewer: previous/next, zoom and pan,
-keyboard shortcuts, JPEG EXIF info panel, rotation, favorite, and trash.
+thumbnail readers, and thumbnail cache. At startup the window loads the saved
+photo list from SQLite and shows it in the grid, then rescans in the background
+and updates the grid. The window picks a library folder, shows a thumbnail grid
+with zoom, hidden-folder toggle, and rescan. Double-click opens the viewer:
+previous/next, zoom and pan, keyboard shortcuts, JPEG EXIF info panel,
+rotation, favorite, and trash.
 
 Not yet on Linux: HEIC/video dates, date edit and notes editor in viewer,
 albums/collections, search, bulk actions, trash screen, duplicates,

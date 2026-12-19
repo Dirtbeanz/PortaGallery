@@ -19,6 +19,8 @@ add_library(portagallery_core STATIC
     src/database.cpp
     src/exif.h
     src/exif.cpp
+    src/librarymodel.h
+    src/librarymodel.cpp
     src/libraryops.h
     src/libraryops.cpp
     src/mediatypes.h
@@ -33,7 +35,7 @@ add_library(portagallery_core STATIC
     src/thumbnails.cpp
 )
 target_include_directories(portagallery_core PUBLIC src)
-target_link_libraries(portagallery_core PUBLIC Qt6::Core Qt6::Gui PkgConfig::SQLITE3)
+target_link_libraries(portagallery_core PUBLIC Qt6::Core Qt6::Gui Qt6::Concurrent PkgConfig::SQLITE3)
 
 qt_add_executable(portagallery
     src/main.cpp
@@ -59,6 +61,7 @@ add_qt_test(tst_apppaths)
 add_qt_test(tst_configstore)
 add_qt_test(tst_database)
 add_qt_test(tst_exif)
+add_qt_test(tst_librarymodel)
 add_qt_test(tst_libraryops)
 add_qt_test(tst_photoinfo)
 add_qt_test(tst_scanner)

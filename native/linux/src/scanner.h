@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QMetaType>
 #include <QString>
 #include <QVector>
 #include <optional>
@@ -14,6 +15,8 @@ struct PhotoItem {
     double aspectRatio = 1.0;
     std::optional<qint64> dateTakenMs;
 };
+Q_DECLARE_METATYPE(PhotoItem)
+Q_DECLARE_METATYPE(QVector<PhotoItem>)
 
 /**
  * Walks a library folder and returns supported files. Rules: spec section 4.

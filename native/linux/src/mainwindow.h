@@ -4,12 +4,12 @@
 #include "database.h"
 #include "scanner.h"
 
-#include <QFutureWatcher>
 #include <QMainWindow>
 #include <QThreadPool>
 #include <atomic>
 #include <memory>
 
+class LibraryModel;
 class QLabel;
 class QListWidget;
 class QSlider;
@@ -25,7 +25,7 @@ private slots:
     void chooseLibrary();
     void setShowHidden(bool value);
     void rescan();
-    void onScanFinished();
+    void onPhotosChanged(const QVector<PhotoItem> &photos);
     void onItemDoubleClicked();
 
 private:
@@ -35,10 +35,10 @@ private:
 
     ConfigStore m_config;
     Database m_db;
+    LibraryModel *m_model = nullptr;
     QListWidget *m_grid = nullptr;
     QLabel *m_status = nullptr;
     QSlider *m_zoom = nullptr;
-    QFutureWatcher<QVector<PhotoItem>> m_scanWatcher;
     QThreadPool m_thumbPool;
     std::shared_ptr<std::atomic_bool> m_generation;
     QVector<PhotoItem> m_items;

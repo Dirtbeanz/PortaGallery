@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 
 #include "apppaths.h"
+#include "librarymodel.h"
 #include "thumbnails.h"
 #include "viewerwidget.h"
 
@@ -9,7 +10,6 @@
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QFutureWatcher>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QImage>
@@ -24,7 +24,6 @@
 #include <QStatusBar>
 #include <QVBoxLayout>
 #include <QWidget>
-#include <QtConcurrent>
 #include <functional>
 
 namespace {
@@ -52,6 +51,7 @@ MainWindow::MainWindow(QWidget *parent)
     m_config.load();
     if (!m_db.open(AppPaths::databaseFile()))
         m_dbError = m_db.lastError();
+    m_model = new LibraryModel(&m_db, {}, this);
 
     auto *central = new QWidget(this);
     auto *layout = new QVBoxLayout(central);
@@ -103,20 +103,22 @@ MainWindow::MainWindow(QWidget *parent)
 
     connect(m_grid, &QListWidget::itemDoubleClicked,
             this, &MainWindow::onItemDoubleClicked);
-    connect(&m_scanWatcher, &QFutureWatcher<QVector<PhotoItem>>::finished,
-            this, &MainWindow::onScanFinished);
+    connect(m_model, &LibraryModel::photosChanged, this, &MainWindow::onPhotosChanged);
+    connect(m_model, &LibraryModel::scanningChanged, this, &MainWindow::updateStatus);
 
     applyZoom(m_zoom->value());
     updateStatus();
     if (m_config.isConfigured)
-        rescan();
+        m_model->loadCachedAndRescan(m_config.libraryPath, m_config.showHiddenFolders);
 }
 
 MainWindow::~MainWindow()
 {
     if (m_generation)
         m_generation->store(false);
-    m_scanWatcher.waitForFinished();
+    // Delete the model before m_db so a running scan cannot touch a dead database.
+    delete m_model;
+    m_model = nullptr;
     m_thumbPool.waitForDone();
 }
 
@@ -155,41 +157,19 @@ void MainWindow::rescan()
         updateStatus();
         return;
     }
-    m_status->setText(QStringLiteral("Scanning %1 ...").arg(m_config.libraryPath));
-    const QString root = m_config.libraryPath;
-    const bool hidden = m_config.showHiddenFolders;
-    // A member watcher stops watching the old scan when a new one starts,
-    // so an older scan cannot overwrite the grid.
-    m_scanWatcher.setFuture(QtConcurrent::run([root, hidden] {
-        return Scanner(hidden).scan(root);
-    }));
+    m_model->rescan(m_config.libraryPath, m_config.showHiddenFolders);
 }
 
-void MainWindow::onScanFinished()
+void MainWindow::onPhotosChanged(const QVector<PhotoItem> &photos)
 {
-    if (!m_scanWatcher.isFinished())
-        return;
-    m_items = m_scanWatcher.result();
-    if (m_items.isEmpty())
-        m_status->setText(QStringLiteral("No photos found."));
-    QVector<CachedPhoto> cache;
-    cache.reserve(m_items.size());
-    for (const PhotoItem &p : m_items) {
-        CachedPhoto c;
-        c.path = p.path;
-        c.name = p.name;
-        c.album = p.album;
-        c.sizeBytes = p.sizeBytes;
-        c.modifiedAt = p.modifiedAtMs;
-        c.isVideo = p.isVideo;
-        c.aspectRatio = p.aspectRatio;
-        c.dateTaken = p.dateTakenMs;
-        cache.push_back(c);
-    }
-    if (m_db.isOpen())
-        m_db.savePhotoCache(cache);
+    if (m_generation)
+        m_generation->store(false);
+    m_generation = std::make_shared<std::atomic_bool>(true);
+    m_thumbPool.clear();
+    m_items = photos;
 
     m_grid->setUpdatesEnabled(false);
+    m_grid->clear();
     QPixmap placeholder(160, 160);
     placeholder.fill(QColor(60, 60, 66));
     for (int i = 0; i < m_items.size(); i++) {
@@ -266,6 +246,17 @@ void MainWindow::updateStatus()
 {
     if (!m_config.isConfigured) {
         m_status->setText(QStringLiteral("No library set. Use Library > Choose Folder..."));
+        return;
+    }
+    if (m_model && m_model->isScanning()) {
+        if (m_items.isEmpty())
+            m_status->setText(QStringLiteral("Scanning %1 ...").arg(m_config.libraryPath));
+        else
+            m_status->setText(QStringLiteral("%1 items from cache · scanning...").arg(m_items.size()));
+        return;
+    }
+    if (m_items.isEmpty()) {
+        m_status->setText(QStringLiteral("No photos found."));
         return;
     }
     if (!m_dbError.isEmpty())

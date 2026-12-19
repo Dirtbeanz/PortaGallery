@@ -89,10 +89,10 @@ Started after Android reached parity. Engine is done and tested with CTest.
 - [x] Embedded EXIF thumbnail reader (JPEG)
 - [x] Thumbnail cache: FNV-1a key, 320 px, quality 70, embedded fast path, ratio check, atomic write
 - [x] Folder picker, background scan, thumbnail grid, 4 zoom levels, hidden toggle, rescan in the window
+- [x] Cached startup from SQLite with background rescan
 - [x] Viewer: previous/next, zoom and pan, keyboard shortcuts, JPEG EXIF info panel, rotation, favorite, trash with confirm
 - [x] Trash planner: unique names in `.trash`, move and copy fallback
 - [ ] HEIC and video dates (Linux)
-- [ ] Cached startup from SQLite with background rescan (Linux)
 - [ ] Justified grid with true aspect ratio, date groups, sort (Linux)
 - [ ] Viewer date edit and tags/comment editor (Linux)
 - [ ] Favorites view, albums, collections, search, bulk actions, trash screen (Linux)
