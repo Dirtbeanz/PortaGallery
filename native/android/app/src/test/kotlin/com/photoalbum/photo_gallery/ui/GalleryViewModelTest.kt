@@ -225,6 +225,137 @@ class GalleryViewModelTest {
     }
 
     @Test
+    fun viewerRotatesFavoritesAndDeletesToTrash() {
+        writeLibraryFiles()
+        configure()
+        val vm = createViewModel()
+        loadLibrary(vm)
+
+        val b = vm.state.value.photos.single { it.name == "b.jpg" }
+        vm.openViewer(b)
+        val opened = vm.viewer.value!!
+        assertEquals(3, opened.photos.size)
+        assertEquals(b.path, opened.photos[opened.index].path)
+
+        val beforeVersion = vm.state.value.layoutVersion
+        vm.rotateCurrent()
+        assertEquals(1, vm.state.value.rotationTurns[b.path])
+        assertTrue(vm.state.value.layoutVersion > beforeVersion)
+        waitUntil {
+            val db = database()
+            try {
+                db.rotationOverrides()[b.path] == 1
+            } finally {
+                db.close()
+            }
+        }
+
+        vm.toggleFavorite(b.path)
+        assertTrue(b.path in vm.state.value.favoritePaths)
+        waitUntil {
+            val db = database()
+            try {
+                b.path in db.favoritePaths()
+            } finally {
+                db.close()
+            }
+        }
+        vm.toggleFavorite(b.path)
+        assertFalse(b.path in vm.state.value.favoritePaths)
+
+        vm.onViewerPageChanged(2)
+        val lastPhoto = vm.viewer.value!!.photos[2]
+        vm.deleteCurrentFromViewer()
+        waitUntil { vm.state.value.photos.size == 2 && vm.viewer.value?.photos?.size == 2 }
+        assertFalse(File(lastPhoto.path).exists())
+        val trashDir = File(libDir, ".trash")
+        val trashedNames = trashDir.listFiles()!!.map { it.name }
+        assertEquals(1, trashedNames.size)
+        assertTrue(trashedNames[0].endsWith("_${lastPhoto.name}"))
+        assertEquals(1, vm.viewer.value!!.index)
+        val db = database()
+        try {
+            val rows = db.trashItems()
+            assertEquals(1, rows.size)
+            assertEquals(lastPhoto.path, rows[0].originalPath)
+        } finally {
+            db.close()
+        }
+
+        vm.deleteCurrentFromViewer()
+        waitUntil { vm.state.value.photos.size == 1 && vm.viewer.value?.photos?.size == 1 }
+        vm.deleteCurrentFromViewer()
+        waitUntil { vm.state.value.photos.isEmpty() && vm.viewer.value == null }
+        assertEquals(3, trashDir.listFiles()!!.size)
+    }
+
+    @Test
+    fun viewerRotatesBothWaysAndDateOverrideCanBeSetAndCleared() {
+        writeLibraryFiles()
+        configure()
+        val vm = createViewModel()
+        loadLibrary(vm)
+
+        val b = vm.state.value.photos.single { it.name == "b.jpg" }
+        val originalDate = millis(2024, 3, 5, 9, 30)
+        assertEquals(originalDate, b.dateTakenMs)
+        vm.openViewer(b)
+
+        vm.rotateCurrent(-1)
+        assertEquals(3, vm.state.value.rotationTurns[b.path])
+        waitUntil {
+            val db = database()
+            try {
+                db.rotationOverrides()[b.path] == 3
+            } finally {
+                db.close()
+            }
+        }
+        vm.rotateCurrent(1)
+        assertFalse(b.path in vm.state.value.rotationTurns)
+        waitUntil {
+            val db = database()
+            try {
+                b.path !in db.rotationOverrides()
+            } finally {
+                db.close()
+            }
+        }
+
+        vm.setZoom(1)
+        val overrideMs = millis(2022, 1, 15, 0, 0)
+        vm.setDateTaken(overrideMs)
+        assertEquals(overrideMs, vm.state.value.photos.single { it.name == "b.jpg" }.dateTakenMs)
+        assertEquals(overrideMs, vm.viewer.value!!.photos.single { it.name == "b.jpg" }.dateTakenMs)
+        assertEquals(overrideMs, vm.state.value.dateOverrides[b.path])
+        assertTrue(vm.state.value.sections.any { it.header == "January 2022" })
+        waitUntil {
+            val db = database()
+            try {
+                db.dateOverrides()[b.path] == overrideMs
+            } finally {
+                db.close()
+            }
+        }
+
+        vm.setDateTaken(null)
+        waitUntil {
+            vm.state.value.photos.single { it.name == "b.jpg" }.dateTakenMs == originalDate &&
+                vm.viewer.value!!.photos.single { it.name == "b.jpg" }.dateTakenMs == originalDate
+        }
+        assertFalse(b.path in vm.state.value.dateOverrides)
+        assertTrue(vm.state.value.sections.none { it.header == "January 2022" })
+        waitUntil {
+            val db = database()
+            try {
+                b.path !in db.dateOverrides()
+            } finally {
+                db.close()
+            }
+        }
+    }
+
+    @Test
     fun notConfiguredLibraryShowsEmptyState() {
         val vm = createViewModel()
         waitUntil { !vm.state.value.isLoading }

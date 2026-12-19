@@ -20,6 +20,7 @@ Status note: [x] items are done on Android unless marked otherwise.
 - [x] Cached thumbnail check against the original ratio and EXIF orientation
 - [ ] Android image decoder generator wired to the app (code added, not tested on a device)
 - [ ] Cached startup from SQLite, background rescan
+- [ ] Favorites and rotation overrides read at startup and kept in the grid
 - [ ] Android drive picker and permissions
 - [ ] Linux folder picker
 
@@ -40,15 +41,15 @@ Status note: [x] items are done on Android unless marked otherwise.
 
 ## Viewer
 
-- [ ] Full-screen viewer, zoom, swipe
-- [ ] Preload previous and next
+- [x] Full-screen viewer, zoom, swipe (logic and UI tests, not viewed on a device)
+- [x] Preload previous and next
 - [ ] Keyboard navigation (Linux)
-- [ ] EXIF metadata panel
-- [ ] Rotate left/right, saved
-- [ ] Date-taken editing
+- [x] Info panel with EXIF metadata (dimensions, camera, ISO, aperture, shutter, focal length, location)
+- [x] Rotate left and right, saved as quarter turns
+- [x] Date-taken editing with clear override
 - [ ] Tags and comments editor
-- [ ] Favorite toggle
-- [ ] Delete to trash
+- [x] Favorite toggle, saved in the database
+- [x] Delete to trash with confirm dialog, saved in the database
 - [ ] Video playback (media3 / libmpv)
 - [ ] Open with system player (Linux)
 

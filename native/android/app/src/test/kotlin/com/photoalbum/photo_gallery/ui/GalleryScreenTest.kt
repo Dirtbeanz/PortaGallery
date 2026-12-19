@@ -209,6 +209,31 @@ class GalleryScreenTest {
     }
 
     @Test
+    fun rotatedPhotoSwapsTileWidth() {
+        val wide = photo("wide.jpg", ratio = 1.5)
+        val uiState = mutableStateOf(
+            state(listOf(DateSection("March 2024", listOf(wide))), zoom = 2),
+        )
+        compose.setContent {
+            PortaGalleryTheme {
+                GalleryContent(uiState.value, emptyMap(), GalleryActions())
+            }
+        }
+        compose.waitForIdle()
+        val gridWidthDp = pxToDp(compose.onNodeWithTag(GridTestTags.GRID).fetchSemanticsNode().size.width)
+        val rowHeight = ZoomLevels.rowHeightDp(2, gridWidthDp)
+        val normalWidth = pxToDp(compose.onNodeWithTag(GridTestTags.TILE).fetchSemanticsNode().size.width)
+        assertEquals(min(1.5 * rowHeight, (gridWidthDp - 4f).toDouble()).toFloat(), normalWidth, 1.5f)
+
+        compose.runOnIdle {
+            uiState.value = uiState.value.copy(rotationTurns = mapOf(wide.path to 1))
+        }
+        compose.waitForIdle()
+        val rotatedWidth = pxToDp(compose.onNodeWithTag(GridTestTags.TILE).fetchSemanticsNode().size.width)
+        assertEquals(min((1.0 / 1.5) * rowHeight, (gridWidthDp - 4f).toDouble()).toFloat(), rotatedWidth, 1.5f)
+    }
+
+    @Test
     fun showsVideoBadgeAndPlaceholders() {
         compose.setContent {
             PortaGalleryTheme {

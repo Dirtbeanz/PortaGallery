@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -45,6 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -65,6 +67,9 @@ import com.photoalbum.photo_gallery.ui.grid.SortOrder
 import com.photoalbum.photo_gallery.ui.grid.VisibleItemsPlanner
 import com.photoalbum.photo_gallery.ui.grid.ZoomAnchor
 import com.photoalbum.photo_gallery.ui.grid.ZoomLevels
+import com.photoalbum.photo_gallery.ui.viewer.ViewerActions
+import com.photoalbum.photo_gallery.ui.viewer.ViewerContent
+import com.photoalbum.photo_gallery.ui.viewer.ViewerRotation
 import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -102,17 +107,33 @@ fun PortaGalleryTheme(content: @Composable () -> Unit) {
 fun GalleryScreen(viewModel: GalleryViewModel = viewModel()) {
     val state by viewModel.state.collectAsState()
     val thumbnails by viewModel.thumbnails.collectAsState()
+    val viewer by viewModel.viewer.collectAsState()
 
-    GalleryContent(
-        state = state,
-        thumbnails = thumbnails,
-        actions = GalleryActions(
-            onSort = viewModel::setSort,
-            onZoom = viewModel::setZoom,
-            onVisiblePhotos = viewModel::onVisiblePhotos,
-            onPhotoClick = { },
-        ),
-    )
+    if (viewer != null) {
+        ViewerContent(
+            state = state,
+            viewer = viewer,
+            actions = ViewerActions(
+                onClose = viewModel::closeViewer,
+                onPageChanged = viewModel::onViewerPageChanged,
+                onToggleFavorite = viewModel::toggleFavorite,
+                onRotate = viewModel::rotateCurrent,
+                onDateTaken = viewModel::setDateTaken,
+                onDelete = viewModel::deleteCurrentFromViewer,
+            ),
+        )
+    } else {
+        GalleryContent(
+            state = state,
+            thumbnails = thumbnails,
+            actions = GalleryActions(
+                onSort = viewModel::setSort,
+                onZoom = viewModel::setZoom,
+                onVisiblePhotos = viewModel::onVisiblePhotos,
+                onPhotoClick = viewModel::openViewer,
+            ),
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -181,8 +202,10 @@ private fun GalleryGrid(
         val widthDp = maxWidth.value
         val density = LocalDensity.current
         val rowHeightDp = ZoomLevels.rowHeightDp(state.zoomLevel, widthDp)
-        val layout = remember(state.sections, widthDp, rowHeightDp, state.layoutVersion) {
-            JustifiedLayout.build(state.sections, widthDp, rowHeightDp) { it.aspectRatio }
+        val layout = remember(state.sections, widthDp, rowHeightDp, state.layoutVersion, state.rotationTurns) {
+            JustifiedLayout.build(state.sections, widthDp, rowHeightDp) {
+                ViewerRotation.displayRatio(it.aspectRatio, state.rotationTurns[it.path] ?: 0)
+            }
         }
         val listState = rememberLazyListState()
         var pendingAnchor by remember { mutableStateOf<ZoomAnchor?>(null) }
@@ -259,7 +282,7 @@ private fun GalleryGrid(
                         DateHeader(state.sections[entry.sectionIndex].header)
                     } else {
                         val row = layout.rowsBySection[entry.sectionIndex][entry.rowIndex]
-                        GridRowView(row, thumbnails, actions.onPhotoClick)
+                        GridRowView(row, thumbnails, state.rotationTurns, actions.onPhotoClick)
                     }
                 }
             }
@@ -348,6 +371,7 @@ private fun DateHeader(label: String) {
 private fun GridRowView(
     row: GridRow,
     thumbnails: Map<String, File>,
+    rotationTurns: Map<String, Int>,
     onPhotoClick: (PhotoItem) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth()) {
@@ -362,6 +386,7 @@ private fun GridRowView(
                 PhotoTile(
                     photo = item.photo,
                     thumbnail = thumbnails[item.photo.path],
+                    turns = rotationTurns[item.photo.path] ?: 0,
                     onClick = { onPhotoClick(item.photo) },
                     modifier = Modifier.width(item.widthDp.dp).fillMaxHeight(),
                 )
@@ -375,10 +400,11 @@ private fun GridRowView(
 private fun PhotoTile(
     photo: PhotoItem,
     thumbnail: File?,
+    turns: Int,
     onClick: () -> Unit,
     modifier: Modifier,
 ) {
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .clip(RoundedCornerShape(4.dp))
             .background(Color(0xFF2A2A2E))
@@ -397,12 +423,19 @@ private fun PhotoTile(
                 }
             }
             val image = bitmap
+            val quarterTurns = ViewerRotation.normalize(turns)
             if (image != null) {
+                // Same rule as the viewer: swap layout bounds for odd turns.
+                val imageModifier = if (quarterTurns % 2 == 1) {
+                    Modifier.size(maxHeight, maxWidth)
+                } else {
+                    Modifier.fillMaxSize()
+                }.graphicsLayer { rotationZ = 90f * quarterTurns }
                 Image(
                     bitmap = image,
                     contentDescription = photo.name,
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = imageModifier,
                 )
             }
         } else {
