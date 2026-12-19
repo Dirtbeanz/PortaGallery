@@ -32,44 +32,18 @@ object ExifDates {
     }
 
     fun parseJpegDate(header: ByteArray): LocalDateTime? {
-        if (header.size < 12) return null
-        if (!JpegInspector.isJpeg(header)) return null
-        var off = 2
-        while (off + 9 < header.size) {
-            if ((header[off].toInt() and 0xFF) != 0xFF) {
-                off++
-                continue
-            }
-            val marker = header[off + 1].toInt() and 0xFF
-            if (marker == 0xD8 || marker == 0xD9) {
-                off += 2
-                continue
-            }
-            if (marker == 0xDA) break
-            if (marker in 0xD0..0xD7) {
-                off += 2
-                continue
-            }
-            if (off + 3 >= header.size) break
-            val len = ((header[off + 2].toInt() and 0xFF) shl 8) or
-                (header[off + 3].toInt() and 0xFF)
-            if (len < 2) break
-            if (marker == 0xE1) {
-                val date = parseExifApp1(header, off + 4, len - 2)
-                if (date != null) return date
-            }
-            off += 2 + len
+        for (seg in jpegSegments(header)) {
+            if (seg.marker != 0xE1) continue
+            if (seg.end > header.size) break
+            val date = parseExifApp1(header, seg.dataStart, seg.dataLength)
+            if (date != null) return date
         }
         return null
     }
 
     private fun parseExifApp1(data: ByteArray, start: Int, length: Int): LocalDateTime? {
         if (length < 14 || start < 0 || start + 14 > data.size) return null
-        if (!(data[start] == 'E'.code.toByte() && data[start + 1] == 'x'.code.toByte() &&
-                data[start + 2] == 'i'.code.toByte() && data[start + 3] == 'f'.code.toByte())
-        ) {
-            return null
-        }
+        if (!hasExifHeader(data, start)) return null
         return parseTiffDate(data, start + 6)
     }
 
@@ -361,29 +335,4 @@ object ExifDates {
         return value
     }
 
-    private fun u32be(b: ByteArray, p: Int): Long =
-        ((b[p].toLong() and 0xFF) shl 24) or
-            ((b[p + 1].toLong() and 0xFF) shl 16) or
-            ((b[p + 2].toLong() and 0xFF) shl 8) or
-            (b[p + 3].toLong() and 0xFF)
-
-    private fun u16(b: ByteArray, p: Int, little: Boolean): Int =
-        if (little) {
-            (b[p].toInt() and 0xFF) or ((b[p + 1].toInt() and 0xFF) shl 8)
-        } else {
-            ((b[p].toInt() and 0xFF) shl 8) or (b[p + 1].toInt() and 0xFF)
-        }
-
-    private fun u32(b: ByteArray, p: Int, little: Boolean): Long =
-        if (little) {
-            (b[p].toLong() and 0xFF) or
-                ((b[p + 1].toLong() and 0xFF) shl 8) or
-                ((b[p + 2].toLong() and 0xFF) shl 16) or
-                ((b[p + 3].toLong() and 0xFF) shl 24)
-        } else {
-            ((b[p].toLong() and 0xFF) shl 24) or
-                ((b[p + 1].toLong() and 0xFF) shl 16) or
-                ((b[p + 2].toLong() and 0xFF) shl 8) or
-                (b[p + 3].toLong() and 0xFF)
-        }
 }

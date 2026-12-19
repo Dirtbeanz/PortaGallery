@@ -28,3 +28,32 @@ internal object FileBytes {
         }
     }
 }
+
+// Shared byte readers for EXIF, JPEG, HEIC and MP4 headers.
+
+internal fun u16(b: ByteArray, p: Int, little: Boolean): Int =
+    if (little) {
+        (b[p].toInt() and 0xFF) or ((b[p + 1].toInt() and 0xFF) shl 8)
+    } else {
+        ((b[p].toInt() and 0xFF) shl 8) or (b[p + 1].toInt() and 0xFF)
+    }
+
+internal fun u32(b: ByteArray, p: Int, little: Boolean): Long =
+    if (little) {
+        (b[p].toLong() and 0xFF) or
+            ((b[p + 1].toLong() and 0xFF) shl 8) or
+            ((b[p + 2].toLong() and 0xFF) shl 16) or
+            ((b[p + 3].toLong() and 0xFF) shl 24)
+    } else {
+        ((b[p].toLong() and 0xFF) shl 24) or
+            ((b[p + 1].toLong() and 0xFF) shl 16) or
+            ((b[p + 2].toLong() and 0xFF) shl 8) or
+            (b[p + 3].toLong() and 0xFF)
+    }
+
+internal fun u32be(b: ByteArray, p: Int): Long = u32(b, p, little = false)
+
+internal fun hasExifHeader(b: ByteArray, start: Int): Boolean =
+    start >= 0 && start + 4 <= b.size &&
+        b[start] == 'E'.code.toByte() && b[start + 1] == 'x'.code.toByte() &&
+        b[start + 2] == 'i'.code.toByte() && b[start + 3] == 'f'.code.toByte()

@@ -2,6 +2,52 @@ package com.photoalbum.photo_gallery.data.metadata
 
 import java.io.File
 
+/** One JPEG marker segment. [dataStart]/[dataLength] exclude marker and length. */
+internal class JpegSegment(
+    val marker: Int,
+    val dataStart: Int,
+    val dataLength: Int,
+    val end: Int,
+)
+
+/**
+ * Iterates JPEG segments after SOI. Stops at SOS, after a SOF segment, or
+ * when a segment is cut short. A truncated segment is still yielded with
+ * [JpegSegment.end] past the end of the buffer, so callers can ask for more.
+ */
+internal fun jpegSegments(header: ByteArray): Sequence<JpegSegment> = sequence {
+    if (!JpegInspector.isJpeg(header)) return@sequence
+    var off = 2
+    while (off + 4 <= header.size) {
+        if ((header[off].toInt() and 0xFF) != 0xFF) {
+            off++
+            continue
+        }
+        val marker = header[off + 1].toInt() and 0xFF
+        if (marker == 0xFF) {
+            off++
+            continue
+        }
+        if (marker == 0xD8 || marker == 0xD9) {
+            off += 2
+            continue
+        }
+        if (marker == 0xDA) return@sequence
+        if (marker in 0xD0..0xD7) {
+            off += 2
+            continue
+        }
+        val segLen = ((header[off + 2].toInt() and 0xFF) shl 8) or
+            (header[off + 3].toInt() and 0xFF)
+        if (segLen < 2) return@sequence
+        val segEnd = off + 2 + segLen
+        yield(JpegSegment(marker, off + 4, segLen - 2, segEnd))
+        if (segEnd > header.size) return@sequence
+        if (JpegInspector.isSof(marker)) return@sequence
+        off = segEnd
+    }
+}
+
 /**
  * Pure JPEG/HEIC header inspection: display dimensions, EXIF orientation,
  * and the embedded EXIF thumbnail. Port of the Flutter PhotoService logic.
@@ -37,74 +83,27 @@ object JpegInspector {
     }
 
     fun dimensionsFromJpeg(header: ByteArray): Dimensions? {
-        if (!isJpeg(header) || header.size < 12) return null
-        var off = 2
         var orientation = 1
-        while (off + 9 < header.size) {
-            if ((header[off].toInt() and 0xFF) != 0xFF) {
-                off++
-                continue
-            }
-            val marker = header[off + 1].toInt() and 0xFF
-            if (marker == 0xD8 || marker == 0xD9) {
-                off += 2
-                continue
-            }
-            if (marker == 0xDA) break
-            if (marker in 0xD0..0xD7) {
-                off += 2
-                continue
-            }
-            if (off + 3 >= header.size) break
-            val len = ((header[off + 2].toInt() and 0xFF) shl 8) or
-                (header[off + 3].toInt() and 0xFF)
-            if (len < 2) break
-            if (marker == 0xE1 && off + 2 + len <= header.size) {
-                val found = parseOrientation(header, off + 4, len - 2)
+        for (seg in jpegSegments(header)) {
+            if (seg.marker == 0xE1) {
+                val found = parseOrientation(header, seg.dataStart, seg.dataLength)
                 if (found != 1) orientation = found
-            }
-            if (isSof(marker)) {
-                val dims = dimensionsAt(header, off) ?: break
+            } else if (isSof(seg.marker)) {
+                val dims = dimensionsAt(header, seg.dataStart) ?: return null
                 return if (orientation in 5..8) {
                     Dimensions(dims.height, dims.width)
                 } else {
                     dims
                 }
             }
-            off += 2 + len
         }
         return null
     }
 
     /** Raw pixel dimensions from the JPEG SOF segment. No orientation swap. */
     fun jpegDimensionsRaw(bytes: ByteArray): Dimensions? {
-        if (!isJpeg(bytes) || bytes.size < 4) return null
-        var off = 2
-        while (off + 9 < bytes.size) {
-            if ((bytes[off].toInt() and 0xFF) != 0xFF) {
-                off++
-                continue
-            }
-            val marker = bytes[off + 1].toInt() and 0xFF
-            if (marker == 0xD8 || marker == 0xD9) {
-                off += 2
-                continue
-            }
-            if (marker == 0xDA) break
-            if (marker in 0xD0..0xD7) {
-                off += 2
-                continue
-            }
-            if (off + 3 >= bytes.size) break
-            val len = ((bytes[off + 2].toInt() and 0xFF) shl 8) or
-                (bytes[off + 3].toInt() and 0xFF)
-            if (len < 2) break
-            if (isSof(marker)) {
-                val dims = dimensionsAt(bytes, off)
-                if (dims != null && dims.width > 0 && dims.height > 0) return dims
-                break
-            }
-            off += 2 + len
+        for (seg in jpegSegments(bytes)) {
+            if (isSof(seg.marker)) return dimensionsAt(bytes, seg.dataStart)
         }
         return null
     }
@@ -112,32 +111,11 @@ object JpegInspector {
     /** EXIF orientation from the first non-identity APP1 Exif segment. */
     fun readOrientation(file: File): Int {
         val header = FileBytes.readPrefix(file, 65536) ?: return 1
-        if (!isJpeg(header) || header.size < 12) return 1
-        var off = 2
-        while (off + 9 < header.size) {
-            if ((header[off].toInt() and 0xFF) != 0xFF) {
-                off++
-                continue
-            }
-            val marker = header[off + 1].toInt() and 0xFF
-            if (marker == 0xD8 || marker == 0xD9) {
-                off += 2
-                continue
-            }
-            if (marker == 0xDA) break
-            if (marker in 0xD0..0xD7) {
-                off += 2
-                continue
-            }
-            if (off + 3 >= header.size) break
-            val len = ((header[off + 2].toInt() and 0xFF) shl 8) or
-                (header[off + 3].toInt() and 0xFF)
-            if (len < 2) break
-            if (marker == 0xE1) {
-                val orientation = parseOrientation(header, off + 4, len - 2)
+        for (seg in jpegSegments(header)) {
+            if (seg.marker == 0xE1) {
+                val orientation = parseOrientation(header, seg.dataStart, seg.dataLength)
                 if (orientation != 1) return orientation
             }
-            off += 2 + len
         }
         return 1
     }
@@ -155,7 +133,7 @@ object JpegInspector {
     /** Parses orientation from APP1 Exif payload starting after the marker. */
     fun parseOrientation(b: ByteArray, start: Int, length: Int): Int {
         try {
-            if (start < 0 || length < 14 || start + 14 > b.size) return 1
+            if (length < 14 || start < 0 || start + 14 > b.size) return 1
             if (!hasExifHeader(b, start)) return 1
             val tiff = start + 6
             val little = b[tiff] == 0x49.toByte()
@@ -185,35 +163,12 @@ object JpegInspector {
 
     private fun scanThumb(header: ByteArray): ThumbScan {
         if (header.size < 16 || !isJpeg(header)) return ThumbScan(null, false)
-        var off = 2
-        while (off + 9 < header.size) {
-            if ((header[off].toInt() and 0xFF) != 0xFF) {
-                off++
-                continue
-            }
-            val marker = header[off + 1].toInt() and 0xFF
-            if (marker == 0xD8 || marker == 0xD9) {
-                off += 2
-                continue
-            }
-            if (marker == 0xDA) break
-            if (marker in 0xD0..0xD7) {
-                off += 2
-                continue
-            }
-            if (off + 3 >= header.size) break
-            val segLen = ((header[off + 2].toInt() and 0xFF) shl 8) or
-                (header[off + 3].toInt() and 0xFF)
-            if (segLen < 2) break
-            val segmentEnd = off + 2 + segLen
-            if (marker == 0xE1) {
-                if (segmentEnd > header.size) return ThumbScan(null, true)
-                val result = thumbFromApp1(header, off + 4, segLen - 2)
-                if (result.thumb != null) return result
-                if (result.needMore) return ThumbScan(null, true)
-            }
-            if (isSof(marker)) break
-            off = segmentEnd
+        for (seg in jpegSegments(header)) {
+            if (seg.marker != 0xE1) continue
+            if (seg.end > header.size) return ThumbScan(null, true)
+            val result = thumbFromApp1(header, seg.dataStart, seg.dataLength)
+            if (result.thumb != null) return result
+            if (result.needMore) return ThumbScan(null, true)
         }
         return ThumbScan(null, false)
     }
@@ -269,38 +224,14 @@ object JpegInspector {
         }
     }
 
-    private fun hasExifHeader(b: ByteArray, start: Int): Boolean =
-        b[start] == 0x45.toByte() && b[start + 1] == 0x78.toByte() &&
-            b[start + 2] == 0x69.toByte() && b[start + 3] == 0x66.toByte()
-
-    private fun isSof(marker: Int): Boolean =
+    internal fun isSof(marker: Int): Boolean =
         marker in 0xC0..0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC
 
-    private fun dimensionsAt(b: ByteArray, off: Int): Dimensions? {
-        if (off + 9 > b.size) return null
-        val h = ((b[off + 5].toInt() and 0xFF) shl 8) or (b[off + 6].toInt() and 0xFF)
-        val w = ((b[off + 7].toInt() and 0xFF) shl 8) or (b[off + 8].toInt() and 0xFF)
+    private fun dimensionsAt(b: ByteArray, dataStart: Int): Dimensions? {
+        if (dataStart + 5 > b.size) return null
+        val h = ((b[dataStart + 1].toInt() and 0xFF) shl 8) or (b[dataStart + 2].toInt() and 0xFF)
+        val w = ((b[dataStart + 3].toInt() and 0xFF) shl 8) or (b[dataStart + 4].toInt() and 0xFF)
         if (w <= 0 || h <= 0) return null
         return Dimensions(w, h)
     }
-
-    private fun u16(b: ByteArray, p: Int, little: Boolean): Int =
-        if (little) {
-            (b[p].toInt() and 0xFF) or ((b[p + 1].toInt() and 0xFF) shl 8)
-        } else {
-            ((b[p].toInt() and 0xFF) shl 8) or (b[p + 1].toInt() and 0xFF)
-        }
-
-    private fun u32(b: ByteArray, p: Int, little: Boolean): Long =
-        if (little) {
-            (b[p].toLong() and 0xFF) or
-                ((b[p + 1].toLong() and 0xFF) shl 8) or
-                ((b[p + 2].toLong() and 0xFF) shl 16) or
-                ((b[p + 3].toLong() and 0xFF) shl 24)
-        } else {
-            ((b[p].toLong() and 0xFF) shl 24) or
-                ((b[p + 1].toLong() and 0xFF) shl 16) or
-                ((b[p + 2].toLong() and 0xFF) shl 8) or
-                (b[p + 3].toLong() and 0xFF)
-        }
 }

@@ -85,10 +85,4 @@ object VideoDateReader {
         }
         return null
     }
-
-    private fun u32be(b: ByteArray, p: Int): Long =
-        ((b[p].toLong() and 0xFF) shl 24) or
-            ((b[p + 1].toLong() and 0xFF) shl 16) or
-            ((b[p + 2].toLong() and 0xFF) shl 8) or
-            (b[p + 3].toLong() and 0xFF)
 }
