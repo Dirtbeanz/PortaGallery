@@ -4,6 +4,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -12,6 +15,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
+import com.photoalbum.photo_gallery.data.db.TrashEntry
+import com.photoalbum.photo_gallery.data.db.VirtualAlbum
 import com.photoalbum.photo_gallery.data.model.PhotoItem
 import com.photoalbum.photo_gallery.ui.grid.DateSection
 import com.photoalbum.photo_gallery.ui.grid.SortField
@@ -373,6 +378,317 @@ class GalleryScreenTest {
         compose.runOnIdle { ui.value = ui.value.copy(isRescanning = false) }
         compose.waitForIdle()
         compose.onNodeWithTag(GridTestTags.RESCAN_PROGRESS).assertDoesNotExist()
+    }
+
+    @Test
+    fun selectionModeShowsBarAndSendsBulkActions() {
+        val p1 = photo("a.jpg")
+        val p2 = photo("b.jpg")
+        val sections = listOf(DateSection("March 2024", listOf(p1, p2)))
+        val ui = mutableStateOf(
+            state(sections, zoom = 1).copy(
+                selectionMode = true,
+                selectedPaths = setOf(p1.path, p2.path),
+                favoritePaths = setOf(p1.path, p2.path),
+            ),
+        )
+        val calls = mutableListOf<String>()
+        var bulkDelete = 0
+        compose.setContent {
+            PortaGalleryTheme {
+                GalleryContent(
+                    ui.value,
+                    emptyMap(),
+                    GalleryActions(
+                        onPhotoClick = { calls.add("open:${it.name}") },
+                        onToggleSelected = { calls.add("toggle:${it.name}") },
+                        onClearSelection = { calls.add("clear") },
+                        onBulkFavorite = { calls.add("fav:$it") },
+                        onBulkDelete = { bulkDelete++ },
+                    ),
+                )
+            }
+        }
+        compose.onNodeWithTag(GridTestTags.SELECTION_BAR).assertIsDisplayed()
+        compose.onNodeWithText("✕ 2").assertIsDisplayed()
+        compose.onNodeWithTag(GridTestTags.TAB_PHOTOS).assertDoesNotExist()
+        compose.onNodeWithTag(GridTestTags.SELECT).assertDoesNotExist()
+
+        compose.onAllNodesWithTag(GridTestTags.TILE)[1].performClick()
+        assertEquals(listOf("toggle:b.jpg"), calls)
+
+        compose.onNodeWithTag(GridTestTags.BULK_FAVORITE).performClick()
+        assertTrue(calls.contains("fav:false"))
+        compose.onNodeWithTag(GridTestTags.BULK_CLEAR).performClick()
+        assertTrue(calls.contains("clear"))
+        compose.onNodeWithTag(GridTestTags.BULK_REMOVE).assertDoesNotExist()
+
+        compose.onNodeWithTag(GridTestTags.BULK_TRASH).performClick()
+        compose.onNodeWithText("Move to trash?").assertIsDisplayed()
+        compose.onNodeWithTag(GridTestTags.DIALOG_CANCEL).performClick()
+        assertTrue(compose.onAllNodesWithText("Move to trash?").fetchSemanticsNodes().isEmpty())
+        assertEquals(0, bulkDelete)
+        compose.onNodeWithTag(GridTestTags.BULK_TRASH).performClick()
+        compose.onNodeWithTag(GridTestTags.DIALOG_CONFIRM).performClick()
+        assertEquals(1, bulkDelete)
+
+        compose.runOnIdle { ui.value = ui.value.copy(favoritePaths = setOf(p1.path)) }
+        compose.waitForIdle()
+        compose.onNodeWithTag(GridTestTags.BULK_FAVORITE).performClick()
+        assertTrue(calls.contains("fav:true"))
+    }
+
+    @Test
+    fun selectionBarCollectionAndAlbumChoosersAndRemove() {
+        val p = photo("a.jpg")
+        val sections = listOf(DateSection("March 2024", listOf(p)))
+        val ui = mutableStateOf(
+            state(sections, zoom = 1).copy(
+                selectionMode = true,
+                selectedPaths = setOf(p.path),
+                albums = listOf(Album("2024", "2024", p.path, 1), Album("Photos", "", p.path, 1)),
+                virtualAlbums = listOf(VirtualAlbum(7, "Trip", 2)),
+            ),
+        )
+        val added = mutableListOf<Long>()
+        val moved = mutableListOf<String>()
+        var removed = 0
+        compose.setContent {
+            PortaGalleryTheme {
+                GalleryContent(
+                    ui.value,
+                    emptyMap(),
+                    GalleryActions(
+                        onBulkAddToCollection = { added.add(it) },
+                        onBulkMoveToAlbum = { moved.add(it) },
+                        onBulkRemoveFromCollection = { removed++ },
+                    ),
+                )
+            }
+        }
+        compose.onNodeWithTag(GridTestTags.BULK_COLLECTION).performClick()
+        compose.onNodeWithText("Trip (2)").performClick()
+        assertEquals(listOf(7L), added)
+
+        compose.onNodeWithTag(GridTestTags.BULK_ALBUM).performClick()
+        compose.onNodeWithText("2024").performClick()
+        assertEquals(listOf("2024"), moved)
+
+        compose.onNodeWithTag(GridTestTags.BULK_REMOVE).assertDoesNotExist()
+        compose.runOnIdle { ui.value = ui.value.copy(collectionId = 7, collectionName = "Trip") }
+        compose.waitForIdle()
+        compose.onNodeWithTag(GridTestTags.BULK_REMOVE).performClick()
+        assertEquals(1, removed)
+    }
+
+    @Test
+    fun selectButtonAndLongPressStartSelection() {
+        val p = photo("a.jpg")
+        val ui = mutableStateOf(state(listOf(DateSection("March 2024", listOf(p))), zoom = 1))
+        var toggles = 0
+        val entered = mutableListOf<String>()
+        compose.setContent {
+            PortaGalleryTheme {
+                GalleryContent(
+                    ui.value,
+                    emptyMap(),
+                    GalleryActions(
+                        onToggleSelectionMode = { toggles++ },
+                        onEnterSelection = { entered.add(it.path) },
+                    ),
+                )
+            }
+        }
+        compose.onNodeWithTag(GridTestTags.SELECT).performClick()
+        assertEquals(1, toggles)
+        compose.onNodeWithTag(GridTestTags.TILE).performTouchInput { longClick() }
+        assertEquals(listOf(p.path), entered)
+    }
+
+    @Test
+    fun albumsRootShowsCollectionsAndNewCollectionDialog() {
+        val albums = listOf(Album("2024", "2024", "", 1))
+        val collections = listOf(VirtualAlbum(3, "Trip", 2))
+        val ui = mutableStateOf(
+            GalleryUiState(
+                isLoading = false,
+                configured = true,
+                tab = GalleryTab.ALBUMS,
+                albums = albums,
+                virtualAlbums = collections,
+            ),
+        )
+        val opened = mutableListOf<String>()
+        val created = mutableListOf<String>()
+        compose.setContent {
+            PortaGalleryTheme {
+                GalleryContent(
+                    ui.value,
+                    emptyMap(),
+                    GalleryActions(
+                        onOpenCollection = { id, name -> opened.add("$id:$name") },
+                        onNewCollection = { created.add(it) },
+                    ),
+                )
+            }
+        }
+        compose.onNodeWithText("Collections").assertIsDisplayed()
+        compose.onNodeWithText("Folders").assertIsDisplayed()
+        compose.onNodeWithText("Trip").assertIsDisplayed()
+        compose.onNodeWithText("2024").assertIsDisplayed()
+        compose.onNodeWithTag(GridTestTags.COLLECTION_CARD).performClick()
+        assertEquals(listOf("3:Trip"), opened)
+
+        compose.onNodeWithTag(GridTestTags.NEW_COLLECTION).performClick()
+        compose.onNodeWithTag(GridTestTags.DIALOG_INPUT).performTextInput("Best")
+        compose.onNodeWithTag(GridTestTags.DIALOG_CONFIRM).performClick()
+        assertEquals(listOf("Best"), created)
+        compose.onNodeWithTag(GridTestTags.DIALOG_INPUT).assertDoesNotExist()
+    }
+
+    @Test
+    fun collectionDetailShowsActionsAndEmptyState() {
+        val p = photo("a.jpg")
+        val ui = mutableStateOf(
+            GalleryUiState(
+                isLoading = false,
+                configured = true,
+                tab = GalleryTab.ALBUMS,
+                photos = listOf(p),
+                sections = listOf(DateSection("March 2024", listOf(p))),
+                collectionId = 3,
+                collectionName = "Trip",
+                collectionPaths = setOf(p.path),
+            ),
+        )
+        var closed = 0
+        val renamed = mutableListOf<Pair<Long, String>>()
+        val deleted = mutableListOf<Long>()
+        compose.setContent {
+            PortaGalleryTheme {
+                GalleryContent(
+                    ui.value,
+                    emptyMap(),
+                    GalleryActions(
+                        onCloseCollection = { closed++ },
+                        onRenameCollection = { id, name -> renamed.add(id to name) },
+                        onDeleteCollection = { deleted.add(it) },
+                    ),
+                )
+            }
+        }
+        compose.onNodeWithText("Trip").assertIsDisplayed()
+        compose.onNodeWithTag(GridTestTags.COLLECTION_ACTIONS).performClick()
+        compose.onNodeWithText("Rename collection").performClick()
+        compose.onNodeWithTag(GridTestTags.DIALOG_INPUT).performTextReplacement("Summer")
+        compose.onNodeWithTag(GridTestTags.DIALOG_CONFIRM).performClick()
+        assertEquals(listOf(3L to "Summer"), renamed)
+
+        compose.onNodeWithTag(GridTestTags.COLLECTION_ACTIONS).performClick()
+        compose.onNodeWithText("Delete collection").performClick()
+        compose.onNodeWithText("Delete collection?").assertIsDisplayed()
+        compose.onNodeWithTag(GridTestTags.DIALOG_CONFIRM).performClick()
+        assertEquals(listOf(3L), deleted)
+
+        compose.onNodeWithTag(GridTestTags.BACK).performClick()
+        assertEquals(1, closed)
+
+        compose.runOnIdle {
+            ui.value = ui.value.copy(photos = emptyList(), sections = emptyList(), collectionPaths = emptySet())
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("This collection is empty").assertIsDisplayed()
+    }
+
+    @Test
+    fun albumDetailActionsSendRenameDissolveDelete() {
+        val p = photo("a.jpg")
+        val ui = mutableStateOf(
+            state(listOf(DateSection("March 2024", listOf(p))), zoom = 1).copy(
+                tab = GalleryTab.ALBUMS,
+                albumPath = "2024",
+                albums = listOf(Album("2024", "2024", p.path, 1)),
+            ),
+        )
+        val renamed = mutableListOf<Pair<String, String>>()
+        val dissolved = mutableListOf<String>()
+        val deleted = mutableListOf<String>()
+        compose.setContent {
+            PortaGalleryTheme {
+                GalleryContent(
+                    ui.value,
+                    emptyMap(),
+                    GalleryActions(
+                        onRenameAlbum = { path, name -> renamed.add(path to name) },
+                        onDissolveAlbum = { dissolved.add(it) },
+                        onDeleteAlbum = { deleted.add(it) },
+                    ),
+                )
+            }
+        }
+        compose.onNodeWithTag(GridTestTags.ALBUM_ACTIONS).performClick()
+        compose.onNodeWithText("Rename album").performClick()
+        compose.onNodeWithTag(GridTestTags.DIALOG_INPUT).performTextReplacement("Trip")
+        compose.onNodeWithTag(GridTestTags.DIALOG_CONFIRM).performClick()
+        assertEquals(listOf("2024" to "Trip"), renamed)
+
+        compose.onNodeWithTag(GridTestTags.ALBUM_ACTIONS).performClick()
+        compose.onNodeWithText("Move contents to Photos").performClick()
+        compose.onNodeWithText("Dissolve album?").assertIsDisplayed()
+        compose.onNodeWithTag(GridTestTags.DIALOG_CONFIRM).performClick()
+        assertEquals(listOf("2024"), dissolved)
+
+        compose.onNodeWithTag(GridTestTags.ALBUM_ACTIONS).performClick()
+        compose.onNodeWithText("Delete album and photos").performClick()
+        compose.onNodeWithText("Delete album?").assertIsDisplayed()
+        compose.onNodeWithTag(GridTestTags.DIALOG_CONFIRM).performClick()
+        assertEquals(listOf("2024"), deleted)
+    }
+
+    @Test
+    fun trashTabListsItemsRestoresAndEmpties() {
+        val entry = TrashEntry("/lib/.trash/123_a.jpg", "/lib/2024/a.jpg", 1_700_000_000_000L)
+        val ui = mutableStateOf(
+            GalleryUiState(
+                isLoading = false,
+                configured = true,
+                tab = GalleryTab.TRASH,
+                trashItems = listOf(entry),
+            ),
+        )
+        val restored = mutableListOf<TrashEntry>()
+        var emptied = 0
+        compose.setContent {
+            PortaGalleryTheme {
+                GalleryContent(
+                    ui.value,
+                    emptyMap(),
+                    GalleryActions(
+                        onRestoreTrash = { restored.add(it) },
+                        onEmptyTrash = { emptied++ },
+                    ),
+                )
+            }
+        }
+        compose.onNodeWithText("Trash (1)").assertIsDisplayed()
+        compose.onNodeWithTag(GridTestTags.TRASH_ITEM).assertExists()
+        compose.onNodeWithText("a.jpg").assertIsDisplayed()
+        compose.onNodeWithTag(GridTestTags.TAB_TRASH).assertIsDisplayed()
+        compose.onNodeWithTag(GridTestTags.TRASH_RESTORE).performClick()
+        assertEquals(listOf(entry), restored)
+
+        compose.onNodeWithTag(GridTestTags.EMPTY_TRASH).performClick()
+        compose.onNodeWithText("Empty trash?").assertIsDisplayed()
+        compose.onNodeWithTag(GridTestTags.DIALOG_CANCEL).performClick()
+        assertEquals(0, emptied)
+        compose.onNodeWithTag(GridTestTags.EMPTY_TRASH).performClick()
+        compose.onNodeWithTag(GridTestTags.DIALOG_CONFIRM).performClick()
+        assertEquals(1, emptied)
+
+        compose.runOnIdle { ui.value = ui.value.copy(trashItems = emptyList()) }
+        compose.waitForIdle()
+        compose.onNodeWithText("Trash is empty").assertIsDisplayed()
+        compose.onNodeWithTag(GridTestTags.EMPTY_TRASH).assertDoesNotExist()
     }
 
     @Test

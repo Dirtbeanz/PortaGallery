@@ -10,6 +10,9 @@ import com.photoalbum.photo_gallery.AppFiles
 import com.photoalbum.photo_gallery.TestFixtures
 import com.photoalbum.photo_gallery.data.ConfigStore
 import com.photoalbum.photo_gallery.data.db.GalleryDatabase
+import com.photoalbum.photo_gallery.data.db.PhotoNote
+import com.photoalbum.photo_gallery.data.db.TrashEntry
+import com.photoalbum.photo_gallery.data.db.VirtualAlbum
 import com.photoalbum.photo_gallery.data.model.PhotoItem
 import com.photoalbum.photo_gallery.data.scan.Scanner
 import com.photoalbum.photo_gallery.ui.grid.SortField
@@ -540,5 +543,275 @@ class GalleryViewModelTest {
         waitUntil { !vm.state.value.isLoading }
         assertFalse(vm.state.value.configured)
         assertTrue(vm.state.value.photos.isEmpty())
+    }
+
+    private fun <T> readDb(block: (GalleryDatabase) -> T): T {
+        val db = database()
+        return try {
+            block(db)
+        } finally {
+            db.close()
+        }
+    }
+
+    private fun dbNote(path: String): PhotoNote? = readDb { it.allNotes()[path] }
+    private fun dbFavorites(): Set<String> = readDb { it.favoritePaths() }
+    private fun dbCollections(): List<VirtualAlbum> = readDb { it.virtualAlbums() }
+    private fun dbTrash(): List<TrashEntry> = readDb { it.trashItems() }
+
+    @Test
+    fun notesSaveAndClearPersistToDatabase() {
+        writeLibraryFiles()
+        configure()
+        val vm = createViewModel()
+        loadLibrary(vm)
+        val a = vm.state.value.photos.single { it.name == "a.jpg" }
+
+        vm.saveNotes(a.path, listOf(" beach ", "", "beach", "family"), "  Sunset  ")
+        waitUntil { vm.state.value.notes[a.path]?.comment == "Sunset" }
+        assertEquals(listOf("beach", "family"), vm.state.value.notes[a.path]!!.tags)
+        waitUntil { dbNote(a.path)?.comment == "Sunset" }
+        assertEquals(listOf("beach", "family"), dbNote(a.path)!!.tags)
+
+        vm.saveNotes(a.path, listOf(" "), "  ")
+        waitUntil { a.path !in vm.state.value.notes }
+        waitUntil { dbNote(a.path) == null }
+    }
+
+    @Test
+    fun albumRenameAndDissolveUpdateFilesAndState() {
+        writeLibraryFiles()
+        configure()
+        val vm = createViewModel()
+        loadLibrary(vm)
+        vm.setTab(GalleryTab.ALBUMS)
+        vm.openAlbum("2024")
+
+        vm.renameAlbum("2024", "Trip")
+        waitUntil { vm.state.value.albums.any { it.path == "Trip" } && !vm.state.value.isRescanning }
+        assertEquals(null, vm.state.value.albumPath)
+        assertTrue(File(libDir, "Trip/a.jpg").isFile)
+        assertFalse(File(libDir, "2024").exists())
+        assertTrue(vm.state.value.photos.all { it.album == "Trip" })
+
+        vm.openAlbum("Trip")
+        vm.dissolveAlbum("Trip")
+        waitUntil { vm.state.value.albums.none { it.path == "Trip" } && vm.state.value.photos.size == 3 && !vm.state.value.isRescanning }
+        assertEquals(null, vm.state.value.albumPath)
+        assertFalse(File(libDir, "Trip").exists())
+        assertTrue(File(libDir, "a.jpg").isFile)
+        assertTrue(vm.state.value.photos.all { it.album == "" })
+    }
+
+    @Test
+    fun deleteAlbumMovesPhotosToTrashAndRemovesFolder() {
+        writeLibraryFiles()
+        configure()
+        val vm = createViewModel()
+        loadLibrary(vm)
+        vm.openAlbum("2024")
+
+        vm.deleteAlbum("2024")
+        waitUntil {
+            val s = vm.state.value
+            s.trashItems.size == 3 && s.photos.isEmpty() && !s.isRescanning && s.albumPath == null && s.albums.none { it.path == "2024" }
+        }
+        assertFalse(File(libDir, "2024").exists())
+        assertTrue(vm.state.value.albums.any { it.path == "" && it.photoCount == 0 } || vm.state.value.albums.isEmpty())
+        assertEquals(3, dbTrash().size)
+        assertTrue(File(libDir, ".trash").listFiles()!!.size == 3)
+    }
+
+    @Test
+    fun deleteAlbumAlsoMovesNestedAlbumPhotosToTrash() {
+        writeLibraryFiles()
+        val nested = File(libDir, "2024/Trip").apply { mkdirs() }
+        File(nested, "c.jpg").writeBytes(TestFixtures.jpegWithDateAndDimensions("2024:03:06 10:00:00", 200, 200))
+        configure()
+        val vm = createViewModel()
+        loadLibrary(vm)
+        assertTrue(vm.state.value.photos.any { it.album == "2024/Trip" })
+
+        vm.openAlbum("2024")
+        vm.deleteAlbum("2024")
+        waitUntil {
+            val s = vm.state.value
+            s.trashItems.size == 4 && s.photos.isEmpty() && !s.isRescanning
+        }
+        assertFalse(File(libDir, "2024").exists())
+        assertEquals(4, dbTrash().size)
+    }
+
+    @Test
+    fun rescanKeepsTrashMetadataSoRestoreWorks() {
+        writeLibraryFiles()
+        configure()
+        val vm = createViewModel()
+        loadLibrary(vm)
+        val a = vm.state.value.photos.single { it.name == "a.jpg" }
+        vm.saveNotes(a.path, listOf("x"), "note")
+        vm.toggleFavorite(a.path)
+        waitUntil { dbNote(a.path) != null && dbFavorites().contains(a.path) }
+        vm.enterSelection(a.path)
+        vm.deleteSelectedToTrash()
+        waitUntil { vm.state.value.trashItems.size == 1 }
+
+        // New view model simulates an app restart while the photo is in trash.
+        store?.clear()
+        val vm2 = createViewModel()
+        loadLibrary(vm2)
+        assertEquals("note", vm2.state.value.notes[a.path]?.comment)
+        assertTrue(a.path in vm2.state.value.favoritePaths)
+        assertNotNull(dbNote(a.path))
+        assertTrue(dbFavorites().contains(a.path))
+
+        vm2.restoreTrashItem(vm2.state.value.trashItems.single())
+        waitUntil { vm2.state.value.trashItems.isEmpty() && vm2.state.value.photos.size == 3 && !vm2.state.value.isRescanning }
+        assertEquals("note", vm2.state.value.notes[a.path]?.comment)
+    }
+
+    @Test
+    fun collectionsCreateAddRemoveRenameDelete() {
+        writeLibraryFiles()
+        configure()
+        val vm = createViewModel()
+        loadLibrary(vm)
+        val a = vm.state.value.photos.single { it.name == "a.jpg" }
+        val b = vm.state.value.photos.single { it.name == "b.jpg" }
+
+        vm.createCollection("Trip")
+        waitUntil { vm.state.value.virtualAlbums.any { it.name == "Trip" } }
+        val id = vm.state.value.virtualAlbums.single().id
+
+        vm.addToCollection(id, listOf(a.path, b.path))
+        waitUntil { vm.state.value.virtualAlbums.single().count == 2 }
+
+        vm.openCollection(id, "Trip")
+        waitUntil { vm.state.value.collectionPaths.size == 2 && vm.state.value.sections.sumOf { it.photos.size } == 2 }
+        assertEquals("Trip", vm.state.value.collectionName)
+        assertEquals(2, vm.state.value.sections.single().photos.size)
+
+        vm.removeFromCollection(id, listOf(a.path))
+        waitUntil { vm.state.value.collectionPaths == setOf(b.path) && vm.state.value.virtualAlbums.single().count == 1 }
+        assertEquals(1, vm.state.value.sections.sumOf { it.photos.size })
+
+        vm.renameCollection(id, " Summer ")
+        waitUntil { vm.state.value.virtualAlbums.single().name == "Summer" }
+        assertEquals("Summer", vm.state.value.collectionName)
+
+        vm.deleteCollection(id)
+        waitUntil { vm.state.value.virtualAlbums.isEmpty() && vm.state.value.collectionId == null }
+        assertEquals(null, vm.state.value.collectionName)
+        assertTrue(dbCollections().isEmpty())
+        assertTrue(vm.state.value.sections.isEmpty())
+    }
+
+    @Test
+    fun bulkSelectionChangesFavoritesAndCollections() {
+        writeLibraryFiles()
+        configure()
+        val vm = createViewModel()
+        loadLibrary(vm)
+        val a = vm.state.value.photos.single { it.name == "a.jpg" }
+        val b = vm.state.value.photos.single { it.name == "b.jpg" }
+
+        vm.enterSelection(a.path)
+        vm.toggleSelected(b.path)
+        assertTrue(vm.state.value.selectionMode)
+        assertEquals(setOf(a.path, b.path), vm.state.value.selectedPaths)
+
+        vm.setFavoritesSelected(true)
+        assertEquals(setOf(a.path, b.path), vm.state.value.favoritePaths)
+        waitUntil { dbFavorites() == setOf(a.path, b.path) }
+        vm.setFavoritesSelected(false)
+        assertTrue(vm.state.value.favoritePaths.isEmpty())
+        waitUntil { dbFavorites().isEmpty() }
+
+        vm.createSelectedCollection(" Best ")
+        waitUntil { vm.state.value.virtualAlbums.any { it.name == "Best" && it.count == 2 } }
+        assertFalse(vm.state.value.selectionMode)
+        assertTrue(vm.state.value.selectedPaths.isEmpty())
+        val id = vm.state.value.virtualAlbums.single().id
+
+        vm.openCollection(id, "Best")
+        waitUntil { vm.state.value.collectionPaths.size == 2 }
+        vm.enterSelection(a.path)
+        vm.removeSelectedFromCollection()
+        waitUntil { vm.state.value.collectionPaths == setOf(b.path) && vm.state.value.virtualAlbums.single().count == 1 }
+        assertFalse(vm.state.value.selectionMode)
+
+        vm.closeCollection()
+        assertEquals(null, vm.state.value.collectionId)
+        assertTrue(vm.state.value.sections.isEmpty())
+
+        vm.enterSelection(b.path)
+        vm.moveSelectedToAlbum("Moved")
+        waitUntil {
+            val s = vm.state.value
+            !s.isRescanning && s.photos.single { it.name == "b.jpg" }.album == "Moved" && s.albums.any { it.path == "Moved" }
+        }
+        assertTrue(File(libDir, "Moved/b.jpg").isFile)
+        assertFalse(vm.state.value.selectionMode)
+
+        vm.toggleSelectionMode()
+        assertTrue(vm.state.value.selectionMode)
+        vm.toggleSelectionMode()
+        assertFalse(vm.state.value.selectionMode)
+    }
+
+    @Test
+    fun bulkDeleteMovesSelectedPhotosToTrash() {
+        writeLibraryFiles()
+        configure()
+        val vm = createViewModel()
+        loadLibrary(vm)
+        val a = vm.state.value.photos.single { it.name == "a.jpg" }
+
+        vm.enterSelection(a.path)
+        vm.toggleSelected(a.path)
+        assertTrue(vm.state.value.selectedPaths.isEmpty())
+        vm.enterSelection(a.path)
+        vm.deleteSelectedToTrash()
+        waitUntil {
+            val s = vm.state.value
+            s.trashItems.size == 1 && s.photos.size == 2 && !s.selectionMode && s.selectedPaths.isEmpty()
+        }
+        assertFalse(File(File(libDir, "2024"), "a.jpg").exists())
+        assertEquals(a.path, vm.state.value.trashItems.single().originalPath)
+    }
+
+    @Test
+    fun trashRestoreAndEmpty() {
+        writeLibraryFiles()
+        configure()
+        val vm = createViewModel()
+        loadLibrary(vm)
+        val a = vm.state.value.photos.single { it.name == "a.jpg" }
+        val b = vm.state.value.photos.single { it.name == "b.jpg" }
+
+        vm.enterSelection(a.path)
+        vm.deleteSelectedToTrash()
+        waitUntil { vm.state.value.trashItems.size == 1 }
+        val item = vm.state.value.trashItems.single()
+        vm.restoreTrashItem(item)
+        waitUntil { vm.state.value.trashItems.isEmpty() && vm.state.value.photos.size == 3 && !vm.state.value.isRescanning }
+        assertTrue(File(File(libDir, "2024"), "a.jpg").isFile)
+        waitUntil { dbTrash().isEmpty() }
+
+        vm.saveNotes(b.path, listOf("x"), "note")
+        vm.toggleFavorite(b.path)
+        waitUntil { dbNote(b.path) != null && dbFavorites().contains(b.path) }
+        vm.enterSelection(b.path)
+        vm.deleteSelectedToTrash()
+        waitUntil { vm.state.value.trashItems.size == 1 }
+        vm.emptyTrash()
+        waitUntil {
+            val s = vm.state.value
+            s.trashItems.isEmpty() && b.path !in s.favoritePaths && b.path !in s.notes
+        }
+        assertFalse(File(libDir, ".trash").exists())
+        waitUntil { dbTrash().isEmpty() && dbNote(b.path) == null && !dbFavorites().contains(b.path) }
+        vm.rescan()
+        waitUntil { !vm.state.value.isRescanning && vm.state.value.photos.size == 2 }
     }
 }

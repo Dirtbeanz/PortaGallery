@@ -7,6 +7,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import com.photoalbum.photo_gallery.data.model.PhotoItem
 import com.photoalbum.photo_gallery.ui.GalleryUiState
 import com.photoalbum.photo_gallery.ui.PortaGalleryTheme
@@ -150,6 +151,29 @@ class ViewerScreenTest {
         assertEquals(2, dates.size)
         assertNotNull(dates[1])
         assertTrue(dates[1]!! > 0L)
+    }
+
+    @Test
+    fun notesCanBeEditedAndSaved() {
+        val saved = mutableListOf<Triple<String, List<String>, String>>()
+        setViewerContent(actions = ViewerActions(onSaveNotes = { path, tags, comment ->
+            saved.add(Triple(path, tags, comment))
+        }))
+        compose.onNodeWithTag(ViewerTestTags.INFO).performClick()
+        compose.onNodeWithText("Tags & comment").assertIsDisplayed()
+        compose.onNodeWithTag(ViewerTestTags.EDIT_NOTES).performClick()
+        compose.onNodeWithTag(ViewerTestTags.NOTES_TAGS).assertIsDisplayed()
+
+        compose.onNodeWithTag(ViewerTestTags.NOTES_TAGS).performTextInput("beach, family, , beach")
+        compose.onNodeWithTag(ViewerTestTags.NOTES_COMMENT).performTextInput("Sunset at the pier")
+        compose.onNodeWithTag(ViewerTestTags.NOTES_SAVE).performClick()
+        compose.onNodeWithTag(ViewerTestTags.NOTES_TAGS).assertDoesNotExist()
+        assertEquals(listOf(Triple(first.path, listOf("beach", "family"), "Sunset at the pier")), saved)
+
+        compose.onNodeWithTag(ViewerTestTags.EDIT_NOTES).performClick()
+        compose.onNodeWithTag(ViewerTestTags.NOTES_CANCEL).performClick()
+        compose.onNodeWithTag(ViewerTestTags.NOTES_TAGS).assertDoesNotExist()
+        assertEquals(1, saved.size)
     }
 
     @Test

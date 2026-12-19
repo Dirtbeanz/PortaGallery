@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,6 +26,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -70,6 +73,11 @@ internal object ViewerTestTags {
     const val INFO = "viewer-info"
     const val DELETE = "viewer-delete"
     const val INFO_PANEL = "viewer-info-panel"
+    const val EDIT_NOTES = "viewer-edit-notes"
+    const val NOTES_TAGS = "viewer-notes-tags"
+    const val NOTES_COMMENT = "viewer-notes-comment"
+    const val NOTES_SAVE = "viewer-notes-save"
+    const val NOTES_CANCEL = "viewer-notes-cancel"
     const val EDIT_DATE = "viewer-edit-date"
     const val CLEAR_DATE = "viewer-clear-date"
     const val DATE_CONFIRM = "viewer-date-confirm"
@@ -84,6 +92,7 @@ data class ViewerActions(
     val onToggleFavorite: (String) -> Unit = {},
     val onRotate: (Int) -> Unit = {},
     val onDateTaken: (Long?) -> Unit = {},
+    val onSaveNotes: (String, List<String>, String) -> Unit = { _, _, _ -> },
     val onDelete: () -> Unit = {},
 )
 
@@ -141,6 +150,7 @@ internal fun ViewerContent(
     var infoVisible by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
+    var notesEditorOpen by remember { mutableStateOf(false) }
     var zoom by remember(current.path) { mutableStateOf(ViewerZoom.reset()) }
 
     val metadata: PhotoMetadata? by produceState<PhotoMetadata?>(initialValue = null, current.path) {
@@ -281,8 +291,60 @@ internal fun ViewerContent(
                             }
                         }
                     }
+                    Row(Modifier.padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        InfoLabel("Tags & comment")
+                        Spacer(Modifier.weight(1f))
+                        TextButton(
+                            onClick = { notesEditorOpen = true },
+                            modifier = Modifier.testTag(ViewerTestTags.EDIT_NOTES),
+                            contentPadding = PaddingValues(horizontal = 6.dp),
+                        ) { Text("Edit", color = Color(0xFFB0B0B0), fontSize = 11.sp) }
+                    }
                 }
             }
+        }
+
+        if (notesEditorOpen) {
+            var tagsText by remember { mutableStateOf(state.notes[current.path]?.tags?.joinToString(", ") ?: "") }
+            var commentText by remember { mutableStateOf(state.notes[current.path]?.comment ?: "") }
+            AlertDialog(
+                onDismissRequest = { notesEditorOpen = false },
+                title = { Text("Tags & comment") },
+                text = {
+                    Column {
+                        OutlinedTextField(
+                            value = tagsText,
+                            onValueChange = { tagsText = it },
+                            label = { Text("Tags") },
+                            placeholder = { Text("beach, family, 2024...") },
+                            singleLine = true,
+                            modifier = Modifier.testTag(ViewerTestTags.NOTES_TAGS),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = commentText,
+                            onValueChange = { commentText = it },
+                            label = { Text("Comment") },
+                            modifier = Modifier.testTag(ViewerTestTags.NOTES_COMMENT),
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            actions.onSaveNotes(current.path, NotesEdit.parseTags(tagsText), commentText)
+                            notesEditorOpen = false
+                        },
+                        modifier = Modifier.testTag(ViewerTestTags.NOTES_SAVE),
+                    ) { Text("Save") }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { notesEditorOpen = false },
+                        modifier = Modifier.testTag(ViewerTestTags.NOTES_CANCEL),
+                    ) { Text("Cancel") }
+                },
+            )
         }
 
         if (showDatePicker) {

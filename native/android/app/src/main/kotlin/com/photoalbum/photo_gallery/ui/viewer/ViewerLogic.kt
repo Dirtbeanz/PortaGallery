@@ -77,6 +77,12 @@ object ViewerIndex {
         if (remaining <= 0) null else index.coerceIn(0, remaining - 1)
 }
 
+/** Tag input parsing for the notes editor. */
+object NotesEdit {
+    fun parseTags(input: String): List<String> =
+        input.split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+}
+
 /** DatePicker uses UTC midnight; the app stores local start of day, like Flutter. */
 object DateEdit {
     fun fromPickerMillis(utcMillis: Long, zone: ZoneId = ZoneId.systemDefault()): Long {

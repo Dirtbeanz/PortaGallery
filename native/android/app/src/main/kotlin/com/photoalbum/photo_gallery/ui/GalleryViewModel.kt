@@ -10,9 +10,12 @@ import com.photoalbum.photo_gallery.data.ConfigStore
 import com.photoalbum.photo_gallery.data.GalleryConfig
 import com.photoalbum.photo_gallery.data.db.GalleryDatabase
 import com.photoalbum.photo_gallery.data.db.PhotoNote
+import com.photoalbum.photo_gallery.data.db.TrashEntry
+import com.photoalbum.photo_gallery.data.db.VirtualAlbum
 import com.photoalbum.photo_gallery.data.metadata.DateResolver
 import com.photoalbum.photo_gallery.data.metadata.JpegInspector
 import com.photoalbum.photo_gallery.data.model.PhotoItem
+import com.photoalbum.photo_gallery.data.organize.LibraryOps
 import com.photoalbum.photo_gallery.data.scan.Scanner
 import com.photoalbum.photo_gallery.data.thumb.ThumbnailCache
 import com.photoalbum.photo_gallery.data.trash.TrashManager
@@ -61,6 +64,13 @@ data class GalleryUiState(
     val albums: List<Album> = emptyList(),
     val albumPath: String? = null,
     val topLevelFolders: List<String> = emptyList(),
+    val virtualAlbums: List<VirtualAlbum> = emptyList(),
+    val collectionId: Long? = null,
+    val collectionName: String? = null,
+    val collectionPaths: Set<String> = emptySet(),
+    val trashItems: List<TrashEntry> = emptyList(),
+    val selectionMode: Boolean = false,
+    val selectedPaths: Set<String> = emptySet(),
 )
 
 /** Open viewer: the photo list in grid order plus the current index. */
@@ -149,6 +159,16 @@ class GalleryViewModel @JvmOverloads constructor(
         } catch (_: Exception) {
             emptyMap()
         }
+        val collections = try {
+            database.virtualAlbums()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val trash = try {
+            database.trashItems()
+        } catch (_: Exception) {
+            emptyList()
+        }
         showHiddenFolders = config.showHiddenFolders
         mainHandler.post {
             _state.update { current ->
@@ -159,6 +179,8 @@ class GalleryViewModel @JvmOverloads constructor(
                         favoritePaths = favorites,
                         dateOverrides = overrides,
                         notes = notes,
+                        virtualAlbums = collections,
+                        trashItems = trash,
                     ),
                 )
             }
@@ -193,19 +215,29 @@ class GalleryViewModel @JvmOverloads constructor(
 
     /** Rescan the library in the background, keeping the current photos on screen. */
     fun rescan() {
-        if (!rescanMutex.tryLock()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val rootPath = _state.value.libraryPath ?: return@launch
+            rescanBlocking(rootPath)
+        }
+    }
+
+    private suspend fun rescanBlocking(rootPath: String) {
+        rescanMutex.withLock {
+            mainHandler.post { _state.update { it.copy(isRescanning = true) } }
+            runRescan(
+                File(rootPath),
+                _state.value.photos.associateBy { it.path },
+                _state.value.dateOverrides,
+                publishPartial = false,
+            )
+        }
+    }
+
+    private fun launchIo(block: suspend () -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val rootPath = _state.value.libraryPath
-                if (rootPath == null) {
-                    mainHandler.post { _state.update { it.copy(isRescanning = false) } }
-                    return@launch
-                }
-                mainHandler.post { _state.update { it.copy(isRescanning = true) } }
-                val cachedIndex = _state.value.photos.associateBy { it.path }
-                runRescan(File(rootPath), cachedIndex, _state.value.dateOverrides, publishPartial = false)
-            } finally {
-                rescanMutex.unlock()
+                block()
+            } catch (_: Exception) {
             }
         }
     }
@@ -248,11 +280,28 @@ class GalleryViewModel @JvmOverloads constructor(
             }
         }
         val scannedPaths = scanned.mapTo(HashSet()) { it.path }
-        val missing = cachedIndex.keys.filter { it !in scannedPaths }
+        val trashedOriginals = try {
+            database.trashItems().mapTo(HashSet()) { it.originalPath }
+        } catch (_: Exception) {
+            emptySet()
+        }
+        // Keep metadata for trashed files so restore brings it back.
+        val missing = cachedIndex.keys.filter { it !in scannedPaths && it !in trashedOriginals }
+        var collections: List<VirtualAlbum>? = null
+        if (missing.isNotEmpty()) {
+            try {
+                database.removeMissingPaths(missing)
+                collections = database.virtualAlbums()
+            } catch (_: Exception) {
+            }
+        }
         try {
-            if (missing.isNotEmpty()) database.removeMissingPaths(missing)
             database.savePhotoCache(result)
         } catch (_: Exception) {
+        }
+        if (missing.isNotEmpty()) {
+            val gone = missing.toSet()
+            mainHandler.post { dropPaths(gone, collections) }
         }
         publish(
             result,
@@ -324,7 +373,19 @@ class GalleryViewModel @JvmOverloads constructor(
     // ---- Tabs, search and albums ----
 
     fun setTab(tab: GalleryTab) {
-        _state.update { current -> derive(current.copy(tab = tab, albumPath = null)) }
+        _state.update { current ->
+            derive(
+                current.copy(
+                    tab = tab,
+                    albumPath = null,
+                    collectionId = null,
+                    collectionName = null,
+                    collectionPaths = emptySet(),
+                    selectionMode = false,
+                    selectedPaths = emptySet(),
+                ),
+            )
+        }
     }
 
     fun setSearchQuery(query: String) {
@@ -332,11 +393,25 @@ class GalleryViewModel @JvmOverloads constructor(
     }
 
     fun openAlbum(path: String) {
-        _state.update { current -> derive(current.copy(tab = GalleryTab.ALBUMS, albumPath = path)) }
+        _state.update { current ->
+            derive(
+                current.copy(
+                    tab = GalleryTab.ALBUMS,
+                    albumPath = path,
+                    collectionId = null,
+                    collectionName = null,
+                    collectionPaths = emptySet(),
+                    selectionMode = false,
+                    selectedPaths = emptySet(),
+                ),
+            )
+        }
     }
 
     fun closeAlbum() {
-        _state.update { current -> derive(current.copy(albumPath = null)) }
+        _state.update { current ->
+            derive(current.copy(albumPath = null, selectionMode = false, selectedPaths = emptySet()))
+        }
     }
 
     // ---- Viewer ----
@@ -437,28 +512,426 @@ class GalleryViewModel @JvmOverloads constructor(
         val current = _viewer.value ?: return
         val photo = current.photos.getOrNull(current.index) ?: return
         val root = _state.value.libraryPath ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            val entries = try {
-                TrashManager(File(root), database::addTrashItems).moveToTrash(listOf(photo))
-            } catch (_: Exception) {
-                emptyList()
-            }
-            if (entries.isEmpty()) return@launch
-            mainHandler.post { onPhotoTrashed(photo.path) }
+        launchIo {
+            val entries = TrashManager(File(root), database::addTrashItems).moveToTrash(listOf(photo))
+            if (entries.isEmpty()) return@launchIo
+            refreshTrash()
+            mainHandler.post { onPhotosTrashed(setOf(photo.path)) }
         }
     }
 
-    private fun onPhotoTrashed(path: String) {
+    private fun onPhotosTrashed(paths: Set<String>) {
         _state.update { current ->
-            val photos = current.photos.filterNot { it.path == path }
-            derive(current.copy(photos = photos, layoutVersion = current.layoutVersion + 1))
+            val photos = current.photos.filterNot { it.path in paths }
+            derive(
+                current.copy(
+                    photos = photos,
+                    layoutVersion = current.layoutVersion + 1,
+                    selectionMode = false,
+                    selectedPaths = emptySet(),
+                ),
+            )
         }
-        _thumbnails.update { it - path }
+        _thumbnails.update { it - paths }
         _viewer.update { current ->
             if (current == null) return@update null
-            val remaining = current.photos.filterNot { it.path == path }
-            val nextIndex = ViewerIndex.afterDelete(current.index, remaining.size)
+            val remaining = current.photos.filterNot { it.path in paths }
+            val removedBefore = current.photos.take(current.index).count { it.path in paths }
+            val nextIndex = ViewerIndex.afterDelete(current.index - removedBefore, remaining.size)
             if (nextIndex == null) null else ViewerUiState(remaining, nextIndex)
+        }
+    }
+
+    // ---- Notes ----
+
+    fun saveNotes(path: String, tags: List<String>, comment: String) {
+        val cleanTags = tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val cleanComment = comment.trim()
+        _state.update { current ->
+            val notes = if (cleanTags.isEmpty() && cleanComment.isEmpty()) {
+                current.notes - path
+            } else {
+                current.notes + (path to PhotoNote(cleanTags, cleanComment))
+            }
+            derive(current.copy(notes = notes))
+        }
+        launchIo {
+            try {
+                if (cleanTags.isEmpty() && cleanComment.isEmpty()) {
+                    database.removeNotes(path)
+                } else {
+                    database.saveNotes(path, cleanTags, cleanComment)
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    // ---- Album actions ----
+
+    fun renameAlbum(albumPath: String, newName: String) {
+        val rootPath = _state.value.libraryPath ?: return
+        launchIo {
+            val ok = LibraryOps(File(rootPath)).renameAlbum(albumPath, newName)
+            if (!ok) return@launchIo
+            mainHandler.post {
+                _state.update { current -> if (current.albumPath == albumPath) derive(current.copy(albumPath = null)) else current }
+            }
+            rescanBlocking(rootPath)
+        }
+    }
+
+    fun dissolveAlbum(albumPath: String) {
+        val rootPath = _state.value.libraryPath ?: return
+        launchIo {
+            val moved = LibraryOps(File(rootPath)).dissolveAlbum(albumPath)
+            mainHandler.post {
+                _state.update { current -> if (current.albumPath == albumPath) derive(current.copy(albumPath = null)) else current }
+            }
+            if (moved > 0) rescanBlocking(rootPath)
+        }
+    }
+
+    fun deleteAlbum(albumPath: String) {
+        val rootPath = _state.value.libraryPath ?: return
+        val photos = _state.value.photos.filter {
+            it.album == albumPath || it.album.startsWith("$albumPath/")
+        }
+        launchIo {
+            val root = File(rootPath)
+            if (photos.isNotEmpty()) {
+                TrashManager(root, database::addTrashItems).moveToTrash(photos)
+            }
+            try {
+                File(root, albumPath).deleteRecursively()
+            } catch (_: Exception) {
+            }
+            refreshTrash()
+            mainHandler.post {
+                val trashedPaths = photos.map { it.path }.toSet()
+                _state.update { current ->
+                    derive(
+                        current.copy(
+                            albumPath = null,
+                            photos = current.photos.filterNot { it.path in trashedPaths },
+                            layoutVersion = current.layoutVersion + 1,
+                        ),
+                    )
+                }
+                _thumbnails.update { map -> map - trashedPaths }
+            }
+            rescanBlocking(rootPath)
+        }
+    }
+
+    // ---- Virtual collections ----
+
+    private suspend fun refreshCollections() {
+        val list = try {
+            database.virtualAlbums()
+        } catch (_: Exception) {
+            return
+        }
+        mainHandler.post { _state.update { derive(it.copy(virtualAlbums = list)) } }
+    }
+
+    fun createCollection(name: String) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        launchIo {
+            try {
+                database.createVirtualAlbum(clean)
+            } catch (_: Exception) {
+            }
+            refreshCollections()
+        }
+    }
+
+    fun createSelectedCollection(name: String) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        val paths = _state.value.selectedPaths.toList()
+        launchIo {
+            try {
+                val id = database.createVirtualAlbum(clean)
+                if (paths.isNotEmpty()) database.addToVirtualAlbum(id, paths)
+            } catch (_: Exception) {
+            }
+            refreshCollections()
+            mainHandler.post {
+                _state.update { derive(it.copy(selectionMode = false, selectedPaths = emptySet())) }
+            }
+        }
+    }
+
+    fun renameCollection(id: Long, name: String) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        launchIo {
+            try {
+                database.renameVirtualAlbum(id, clean)
+            } catch (_: Exception) {
+            }
+            refreshCollections()
+            mainHandler.post {
+                _state.update { current ->
+                    if (current.collectionId == id) derive(current.copy(collectionName = clean)) else current
+                }
+            }
+        }
+    }
+
+    fun deleteCollection(id: Long) {
+        launchIo {
+            try {
+                database.deleteVirtualAlbum(id)
+            } catch (_: Exception) {
+            }
+            refreshCollections()
+            mainHandler.post {
+                _state.update { current ->
+                    if (current.collectionId == id) {
+                        derive(
+                            current.copy(
+                                collectionId = null,
+                                collectionName = null,
+                                collectionPaths = emptySet(),
+                                selectionMode = false,
+                                selectedPaths = emptySet(),
+                            ),
+                        )
+                    } else {
+                        current
+                    }
+                }
+            }
+        }
+    }
+
+    fun openCollection(id: Long, name: String) {
+        launchIo {
+            val paths = try {
+                database.virtualAlbumItems(id)
+            } catch (_: Exception) {
+                emptySet()
+            }
+            mainHandler.post {
+                _state.update { current ->
+                    derive(
+                        current.copy(
+                            tab = GalleryTab.ALBUMS,
+                            albumPath = null,
+                            collectionId = id,
+                            collectionName = name,
+                            collectionPaths = paths,
+                            selectionMode = false,
+                            selectedPaths = emptySet(),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun closeCollection() {
+        _state.update { current ->
+            derive(
+                current.copy(
+                    collectionId = null,
+                    collectionName = null,
+                    collectionPaths = emptySet(),
+                    selectionMode = false,
+                    selectedPaths = emptySet(),
+                ),
+            )
+        }
+    }
+
+    fun addToCollection(id: Long, paths: List<String>) {
+        if (paths.isEmpty()) return
+        launchIo {
+            try {
+                database.addToVirtualAlbum(id, paths)
+            } catch (_: Exception) {
+            }
+            refreshCollections()
+            val added = paths.toSet()
+            mainHandler.post {
+                _state.update { current ->
+                    val inCollection = if (current.collectionId == id) current.collectionPaths + added else current.collectionPaths
+                    derive(current.copy(collectionPaths = inCollection, selectionMode = false, selectedPaths = emptySet()))
+                }
+            }
+        }
+    }
+
+    fun removeFromCollection(id: Long, paths: List<String>) {
+        if (paths.isEmpty()) return
+        launchIo {
+            try {
+                database.removeFromVirtualAlbum(id, paths)
+            } catch (_: Exception) {
+            }
+            refreshCollections()
+            val removed = paths.toSet()
+            mainHandler.post {
+                _state.update { current ->
+                    val inCollection = if (current.collectionId == id) current.collectionPaths - removed else current.collectionPaths
+                    derive(current.copy(collectionPaths = inCollection, selectionMode = false, selectedPaths = emptySet()))
+                }
+            }
+        }
+    }
+
+    fun addSelectedToCollection(id: Long) {
+        addToCollection(id, _state.value.selectedPaths.toList())
+    }
+
+    fun removeSelectedFromCollection() {
+        val id = _state.value.collectionId ?: return
+        removeFromCollection(id, _state.value.selectedPaths.toList())
+    }
+
+    // ---- Bulk selection ----
+
+    fun enterSelection(path: String) {
+        _state.update { it.copy(selectionMode = true, selectedPaths = it.selectedPaths + path) }
+    }
+
+    fun toggleSelectionMode() {
+        _state.update { current ->
+            if (current.selectionMode) {
+                current.copy(selectionMode = false, selectedPaths = emptySet())
+            } else {
+                current.copy(selectionMode = true, selectedPaths = emptySet())
+            }
+        }
+    }
+
+    fun toggleSelected(path: String) {
+        _state.update { current ->
+            val next = if (path in current.selectedPaths) current.selectedPaths - path else current.selectedPaths + path
+            current.copy(selectedPaths = next)
+        }
+    }
+
+    fun clearSelection() {
+        _state.update { it.copy(selectionMode = false, selectedPaths = emptySet()) }
+    }
+
+    fun setFavoritesSelected(favorite: Boolean) {
+        val paths = _state.value.selectedPaths
+        if (paths.isEmpty()) return
+        _state.update { current ->
+            val updated = if (favorite) current.favoritePaths + paths else current.favoritePaths - paths
+            derive(current.copy(favoritePaths = updated))
+        }
+        launchIo {
+            for (path in paths) {
+                try {
+                    if (favorite) database.addFavorite(path) else database.removeFavorite(path)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    fun moveSelectedToAlbum(albumPath: String) {
+        val rootPath = _state.value.libraryPath ?: return
+        val photos = _state.value.photos.filter { it.path in _state.value.selectedPaths }
+        if (photos.isEmpty()) return
+        launchIo {
+            LibraryOps(File(rootPath)).movePhotosToAlbum(photos, albumPath)
+            mainHandler.post {
+                _state.update { derive(it.copy(selectionMode = false, selectedPaths = emptySet())) }
+            }
+            rescanBlocking(rootPath)
+        }
+    }
+
+    fun deleteSelectedToTrash() {
+        val rootPath = _state.value.libraryPath ?: return
+        val photos = _state.value.photos.filter { it.path in _state.value.selectedPaths }
+        if (photos.isEmpty()) return
+        launchIo {
+            TrashManager(File(rootPath), database::addTrashItems).moveToTrash(photos)
+            refreshTrash()
+            mainHandler.post { onPhotosTrashed(photos.map { it.path }.toSet()) }
+        }
+    }
+
+    // ---- Trash ----
+
+    private suspend fun refreshTrash() {
+        val items = try {
+            database.trashItems()
+        } catch (_: Exception) {
+            return
+        }
+        mainHandler.post { _state.update { it.copy(trashItems = items) } }
+    }
+
+    fun restoreTrashItem(item: TrashEntry) {
+        val rootPath = _state.value.libraryPath ?: return
+        launchIo {
+            val ok = LibraryOps(File(rootPath)).restoreTrashItem(item)
+            if (!ok) return@launchIo
+            try {
+                database.removeTrashItems(listOf(item.trashedPath))
+            } catch (_: Exception) {
+            }
+            refreshTrash()
+            rescanBlocking(rootPath)
+        }
+    }
+
+    fun emptyTrash() {
+        val rootPath = _state.value.libraryPath ?: return
+        val items = _state.value.trashItems
+        launchIo {
+            val trashed = mutableListOf<String>()
+            val originals = mutableListOf<String>()
+            for (item in items) {
+                try {
+                    File(item.trashedPath).delete()
+                } catch (_: Exception) {
+                }
+                trashed.add(item.trashedPath)
+                originals.add(item.originalPath)
+            }
+            try {
+                if (trashed.isNotEmpty()) database.removeTrashItems(trashed)
+                if (originals.isNotEmpty()) database.removeMissingPaths(originals)
+            } catch (_: Exception) {
+            }
+            try {
+                File(rootPath, Scanner.TRASH_DIR).deleteRecursively()
+            } catch (_: Exception) {
+            }
+            val collections = try {
+                database.virtualAlbums()
+            } catch (_: Exception) {
+                null
+            }
+            refreshTrash()
+            val gone = originals.toSet()
+            mainHandler.post { dropPaths(gone, collections) }
+        }
+    }
+
+    /** Removes metadata for paths that are gone from disk. Call on the main thread. */
+    private fun dropPaths(gone: Set<String>, collections: List<VirtualAlbum>? = null) {
+        if (gone.isEmpty()) return
+        _state.update { current ->
+            derive(
+                current.copy(
+                    favoritePaths = current.favoritePaths - gone,
+                    notes = current.notes - gone,
+                    dateOverrides = current.dateOverrides - gone,
+                    collectionPaths = current.collectionPaths - gone,
+                    virtualAlbums = collections ?: current.virtualAlbums,
+                ),
+            )
         }
     }
 
@@ -508,11 +981,16 @@ class GalleryViewModel @JvmOverloads constructor(
         val sections = when (state.tab) {
             GalleryTab.ALBUMS -> {
                 val albumPath = state.albumPath
-                if (albumPath == null) {
-                    emptyList()
-                } else {
-                    val inAlbum = state.photos.filter { it.album == albumPath }
-                    if (inAlbum.isEmpty()) emptyList() else sectionsFor(inAlbum, state.sortMode, state.zoomLevel)
+                when {
+                    state.collectionId != null -> {
+                        val items = state.photos.filter { it.path in state.collectionPaths }
+                        if (items.isEmpty()) emptyList() else sectionsFor(items, state.sortMode, state.zoomLevel)
+                    }
+                    albumPath != null -> {
+                        val inAlbum = state.photos.filter { it.album == albumPath }
+                        if (inAlbum.isEmpty()) emptyList() else sectionsFor(inAlbum, state.sortMode, state.zoomLevel)
+                    }
+                    else -> emptyList()
                 }
             }
             GalleryTab.FAVORITES -> {
@@ -527,6 +1005,7 @@ class GalleryViewModel @JvmOverloads constructor(
                 val visible = LibrarySearch.filter(state.photos, state.notes, state.searchQuery)
                 sectionsFor(visible, state.sortMode, state.zoomLevel)
             }
+            GalleryTab.TRASH -> emptyList()
         }
         return state.copy(albums = albums, sections = sections)
     }

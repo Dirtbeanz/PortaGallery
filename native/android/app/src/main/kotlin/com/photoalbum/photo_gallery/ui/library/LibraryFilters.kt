@@ -7,6 +7,7 @@ enum class GalleryTab(val label: String, val glyph: String) {
     PHOTOS("Photos", "▦"),
     ALBUMS("Albums", "▤"),
     FAVORITES("Favorites", "♥"),
+    TRASH("Trash", "🗑"),
 }
 
 /** One folder album. Same fields as the Flutter Album model. */

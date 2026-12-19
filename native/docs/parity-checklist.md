@@ -47,7 +47,7 @@ Status note: [x] items are done on Android unless marked otherwise.
 - [x] Info panel with EXIF metadata (dimensions, camera, ISO, aperture, shutter, focal length, location)
 - [x] Rotate left and right, saved as quarter turns
 - [x] Date-taken editing with clear override
-- [ ] Tags and comments editor
+- [x] Tags and comments editor
 - [x] Favorite toggle, saved in the database
 - [x] Delete to trash with confirm dialog, saved in the database
 - [ ] Video playback (media3 / libmpv)
@@ -57,11 +57,11 @@ Status note: [x] items are done on Android unless marked otherwise.
 
 - [x] Favorites view
 - [x] Folder albums view (album cards, album detail, empty folders)
-- [ ] Album rename, dissolve, delete to trash
-- [ ] Virtual collections (create, add/remove, view)
+- [x] Album rename, dissolve, delete to trash
+- [x] Virtual collections (create, add/remove, view)
 - [x] Search (name, tags, comments)
-- [ ] Bulk select and bulk actions
-- [ ] Trash screen (restore, empty)
+- [x] Bulk select and bulk actions
+- [x] Trash screen (restore, empty)
 
 ## Rest
 

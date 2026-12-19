@@ -1,9 +1,11 @@
 package com.photoalbum.photo_gallery.ui
 
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,10 +24,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,6 +38,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -65,6 +71,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.photoalbum.photo_gallery.data.db.TrashEntry
+import com.photoalbum.photo_gallery.data.db.VirtualAlbum
 import com.photoalbum.photo_gallery.data.model.PhotoItem
 import com.photoalbum.photo_gallery.ui.grid.GridAnchor
 import com.photoalbum.photo_gallery.ui.grid.GridRow
@@ -78,6 +86,7 @@ import com.photoalbum.photo_gallery.ui.grid.ZoomLevels
 import com.photoalbum.photo_gallery.ui.library.Album
 import com.photoalbum.photo_gallery.ui.library.AlbumBuilder
 import com.photoalbum.photo_gallery.ui.library.GalleryTab
+import com.photoalbum.photo_gallery.ui.viewer.PhotoInfo
 import com.photoalbum.photo_gallery.ui.viewer.ViewerActions
 import com.photoalbum.photo_gallery.ui.viewer.ViewerContent
 import com.photoalbum.photo_gallery.ui.viewer.ViewerRotation
@@ -104,8 +113,28 @@ internal object GridTestTags {
     const val TAB_PHOTOS = "tab-photos"
     const val TAB_ALBUMS = "tab-albums"
     const val TAB_FAVORITES = "tab-favorites"
+    const val TAB_TRASH = "tab-trash"
     const val ALBUM_GRID = "album-grid"
     const val ALBUM_CARD = "album-card"
+    const val COLLECTION_CARD = "collection-card"
+    const val NEW_COLLECTION = "new-collection"
+    const val ALBUM_ACTIONS = "album-actions"
+    const val COLLECTION_ACTIONS = "collection-actions"
+    const val SELECT = "select-mode"
+    const val SELECTION_BAR = "selection-bar"
+    const val BULK_CLEAR = "bulk-clear"
+    const val BULK_FAVORITE = "bulk-favorite"
+    const val BULK_COLLECTION = "bulk-collection"
+    const val BULK_REMOVE = "bulk-remove"
+    const val BULK_ALBUM = "bulk-album"
+    const val BULK_TRASH = "bulk-trash"
+    const val TRASH_LIST = "trash-list"
+    const val TRASH_ITEM = "trash-item"
+    const val TRASH_RESTORE = "trash-restore"
+    const val EMPTY_TRASH = "empty-trash"
+    const val DIALOG_INPUT = "dialog-input"
+    const val DIALOG_CONFIRM = "dialog-confirm"
+    const val DIALOG_CANCEL = "dialog-cancel"
 }
 
 /** Callbacks the grid screen sends up. Keeps the UI testable without a ViewModel. */
@@ -119,6 +148,40 @@ data class GalleryActions(
     val onAlbumClick: (String) -> Unit = {},
     val onCloseAlbum: () -> Unit = {},
     val onRescan: () -> Unit = {},
+    val onEnterSelection: (PhotoItem) -> Unit = {},
+    val onToggleSelectionMode: () -> Unit = {},
+    val onToggleSelected: (PhotoItem) -> Unit = {},
+    val onClearSelection: () -> Unit = {},
+    val onBulkFavorite: (Boolean) -> Unit = {},
+    val onBulkAddToCollection: (Long) -> Unit = {},
+    val onBulkCreateCollection: (String) -> Unit = {},
+    val onBulkRemoveFromCollection: () -> Unit = {},
+    val onBulkMoveToAlbum: (String) -> Unit = {},
+    val onBulkDelete: () -> Unit = {},
+    val onNewCollection: (String) -> Unit = {},
+    val onOpenCollection: (Long, String) -> Unit = { _, _ -> },
+    val onCloseCollection: () -> Unit = {},
+    val onRenameCollection: (Long, String) -> Unit = { _, _ -> },
+    val onDeleteCollection: (Long) -> Unit = {},
+    val onRenameAlbum: (String, String) -> Unit = { _, _ -> },
+    val onDissolveAlbum: (String) -> Unit = {},
+    val onDeleteAlbum: (String) -> Unit = {},
+    val onRestoreTrash: (TrashEntry) -> Unit = {},
+    val onEmptyTrash: () -> Unit = {},
+)
+
+private data class NameDialog(
+    val title: String,
+    val initial: String,
+    val confirmLabel: String,
+    val onConfirm: (String) -> Unit,
+)
+
+private data class ConfirmDialog(
+    val title: String,
+    val text: String,
+    val confirmLabel: String,
+    val onConfirm: () -> Unit,
 )
 
 @Composable
@@ -145,6 +208,7 @@ fun GalleryScreen(viewModel: GalleryViewModel = viewModel()) {
                 onToggleFavorite = viewModel::toggleFavorite,
                 onRotate = viewModel::rotateCurrent,
                 onDateTaken = viewModel::setDateTaken,
+                onSaveNotes = viewModel::saveNotes,
                 onDelete = viewModel::deleteCurrentFromViewer,
             ),
         )
@@ -162,6 +226,26 @@ fun GalleryScreen(viewModel: GalleryViewModel = viewModel()) {
                 onAlbumClick = viewModel::openAlbum,
                 onCloseAlbum = viewModel::closeAlbum,
                 onRescan = viewModel::rescan,
+                onEnterSelection = { viewModel.enterSelection(it.path) },
+                onToggleSelectionMode = viewModel::toggleSelectionMode,
+                onToggleSelected = { viewModel.toggleSelected(it.path) },
+                onClearSelection = viewModel::clearSelection,
+                onBulkFavorite = viewModel::setFavoritesSelected,
+                onBulkAddToCollection = viewModel::addSelectedToCollection,
+                onBulkCreateCollection = viewModel::createSelectedCollection,
+                onBulkRemoveFromCollection = viewModel::removeSelectedFromCollection,
+                onBulkMoveToAlbum = viewModel::moveSelectedToAlbum,
+                onBulkDelete = viewModel::deleteSelectedToTrash,
+                onNewCollection = viewModel::createCollection,
+                onOpenCollection = viewModel::openCollection,
+                onCloseCollection = viewModel::closeCollection,
+                onRenameCollection = viewModel::renameCollection,
+                onDeleteCollection = viewModel::deleteCollection,
+                onRenameAlbum = viewModel::renameAlbum,
+                onDissolveAlbum = viewModel::dissolveAlbum,
+                onDeleteAlbum = viewModel::deleteAlbum,
+                onRestoreTrash = viewModel::restoreTrashItem,
+                onEmptyTrash = viewModel::emptyTrash,
             ),
         )
     }
@@ -177,78 +261,191 @@ internal fun GalleryContent(
 ) {
     // Reopen the search field when the screen returns with an active query.
     var searchOpen by remember { mutableStateOf(state.searchQuery.isNotEmpty()) }
+    var nameDialog by remember { mutableStateOf<NameDialog?>(null) }
+    var confirmDialog by remember { mutableStateOf<ConfirmDialog?>(null) }
+    var collectionChooser by remember { mutableStateOf(false) }
+    var albumChooser by remember { mutableStateOf(false) }
+
     val albumPath = state.albumPath
+    val collectionId = state.collectionId
+    val collectionName = state.collectionName
+    val isAlbumsRoot = state.tab == GalleryTab.ALBUMS && albumPath == null && collectionId == null
+    val isDetail = albumPath != null || collectionId != null
+    val hasGrid = state.tab == GalleryTab.PHOTOS || state.tab == GalleryTab.FAVORITES || isDetail
+    val allFavorite = state.selectedPaths.isNotEmpty() && state.selectedPaths.all { it in state.favoritePaths }
 
     Scaffold(
         modifier = modifier,
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    if (albumPath != null) {
-                        TextButton(
-                            onClick = actions.onCloseAlbum,
-                            modifier = Modifier.testTag(GridTestTags.BACK),
-                        ) {
-                            Text("←", color = MaterialTheme.colorScheme.onSurface, fontSize = 20.sp)
-                        }
+                    if (isDetail) {
+                        CompactAction(
+                            text = "←",
+                            tag = GridTestTags.BACK,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 20,
+                            onClick = { if (albumPath != null) actions.onCloseAlbum() else actions.onCloseCollection() },
+                        )
                     }
                 },
                 title = {
                     when {
                         albumPath != null -> Text(AlbumBuilder.title(albumPath))
-                        state.tab == GalleryTab.PHOTOS && searchOpen -> TextField(
+                        collectionName != null -> Text(collectionName)
+                        state.tab == GalleryTab.PHOTOS && searchOpen && !state.selectionMode -> TextField(
                             value = state.searchQuery,
                             onValueChange = actions.onSearchQuery,
                             placeholder = { Text("Search photos...") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth().testTag(GridTestTags.SEARCH_FIELD),
                         )
+                        state.tab == GalleryTab.TRASH -> Text("Trash (${state.trashItems.size})")
                         else -> Text(state.tab.label)
                     }
                 },
                 actions = {
-                    if (state.tab == GalleryTab.PHOTOS) {
-                        TextButton(
-                            onClick = {
-                                if (searchOpen) {
-                                    searchOpen = false
-                                    actions.onSearchQuery("")
-                                } else {
-                                    searchOpen = true
-                                }
-                            },
-                            modifier = Modifier.testTag(GridTestTags.SEARCH),
-                        ) {
-                            Text(
+                    if (!state.selectionMode) {
+                        if (state.tab == GalleryTab.PHOTOS) {
+                            CompactAction(
                                 text = if (searchOpen) "Close" else "Search",
-                                color = MaterialTheme.colorScheme.primary,
-                                fontSize = 13.sp,
+                                tag = GridTestTags.SEARCH,
+                                fontSize = 13,
+                                onClick = {
+                                    if (searchOpen) {
+                                        searchOpen = false
+                                        actions.onSearchQuery("")
+                                    } else {
+                                        searchOpen = true
+                                    }
+                                },
                             )
                         }
-                    }
-                    if (albumPath != null || state.tab != GalleryTab.ALBUMS) {
-                        SortMenu(state.sortMode, actions.onSort)
-                    }
-                    TextButton(onClick = actions.onRescan, modifier = Modifier.testTag(GridTestTags.RESCAN)) {
-                        Text("↻", color = MaterialTheme.colorScheme.primary, fontSize = 18.sp)
+                        if (isAlbumsRoot) {
+                            CompactAction(
+                                text = "New collection",
+                                tag = GridTestTags.NEW_COLLECTION,
+                                fontSize = 12,
+                                onClick = {
+                                    nameDialog = NameDialog("New collection", "", "Create") { actions.onNewCollection(it) }
+                                },
+                            )
+                        }
+                        if (albumPath != null) {
+                            ActionMenu(
+                                tag = GridTestTags.ALBUM_ACTIONS,
+                                items = listOf(
+                                    "Rename album" to {
+                                        nameDialog = NameDialog("Rename album", AlbumBuilder.title(albumPath), "Rename") {
+                                            actions.onRenameAlbum(albumPath, it)
+                                        }
+                                    },
+                                    "Move contents to Photos" to {
+                                        confirmDialog = ConfirmDialog(
+                                            "Dissolve album?",
+                                            "All files in this album move to the Photos folder.",
+                                            "Move",
+                                        ) { actions.onDissolveAlbum(albumPath) }
+                                    },
+                                    "Delete album and photos" to {
+                                        confirmDialog = ConfirmDialog(
+                                            "Delete album?",
+                                            "All photos in this album move to the trash.",
+                                            "Delete",
+                                        ) { actions.onDeleteAlbum(albumPath) }
+                                    },
+                                ),
+                            )
+                        }
+                        if (collectionId != null && collectionName != null) {
+                            ActionMenu(
+                                tag = GridTestTags.COLLECTION_ACTIONS,
+                                items = listOf(
+                                    "Rename collection" to {
+                                        nameDialog = NameDialog("Rename collection", collectionName, "Rename") {
+                                            actions.onRenameCollection(collectionId, it)
+                                        }
+                                    },
+                                    "Delete collection" to {
+                                        confirmDialog = ConfirmDialog(
+                                            "Delete collection?",
+                                            "Photos stay in your library.",
+                                            "Delete",
+                                        ) { actions.onDeleteCollection(collectionId) }
+                                    },
+                                ),
+                            )
+                        }
+                        if (hasGrid && state.sections.isNotEmpty()) {
+                            CompactAction(
+                                text = "Select",
+                                tag = GridTestTags.SELECT,
+                                fontSize = 13,
+                                onClick = actions.onToggleSelectionMode,
+                            )
+                        }
+                        if (hasGrid) {
+                            SortMenu(state.sortMode, actions.onSort)
+                        }
+                        if (state.tab == GalleryTab.TRASH && state.trashItems.isNotEmpty()) {
+                            CompactAction(
+                                text = "Empty",
+                                tag = GridTestTags.EMPTY_TRASH,
+                                color = MaterialTheme.colorScheme.error,
+                                fontSize = 13,
+                                onClick = {
+                                    confirmDialog = ConfirmDialog(
+                                        "Empty trash?",
+                                        "This permanently deletes ${state.trashItems.size} item(s). This cannot be undone.",
+                                        "Delete permanently",
+                                    ) { actions.onEmptyTrash() }
+                                },
+                            )
+                        }
+                        if (state.tab != GalleryTab.TRASH) {
+                            CompactAction(
+                                text = "↻",
+                                tag = GridTestTags.RESCAN,
+                                fontSize = 18,
+                                onClick = actions.onRescan,
+                            )
+                        }
                     }
                 },
             )
         },
         bottomBar = {
-            if (albumPath == null) {
+            if (state.selectionMode) {
+                SelectionBar(
+                    state = state,
+                    allFavorite = allFavorite,
+                    onClear = actions.onClearSelection,
+                    onFavorite = { actions.onBulkFavorite(!allFavorite) },
+                    onCollection = { collectionChooser = true },
+                    onRemove = actions.onBulkRemoveFromCollection,
+                    onAlbum = { albumChooser = true },
+                    onTrash = {
+                        confirmDialog = ConfirmDialog(
+                            "Move to trash?",
+                            "${state.selectedPaths.size} photo(s) move to the trash. You can restore them later.",
+                            "Move to trash",
+                        ) { actions.onBulkDelete() }
+                    },
+                )
+            } else if (!isDetail) {
                 NavigationBar {
                     for (tab in GalleryTab.values()) {
                         NavigationBarItem(
                             selected = state.tab == tab,
                             onClick = { actions.onTab(tab) },
                             icon = { Text(tab.glyph, fontSize = 18.sp) },
-                            label = { Text(tab.label, fontSize = 12.sp) },
+                            label = { Text(tab.label, fontSize = 11.sp) },
                             modifier = Modifier.testTag(
                                 when (tab) {
                                     GalleryTab.PHOTOS -> GridTestTags.TAB_PHOTOS
                                     GalleryTab.ALBUMS -> GridTestTags.TAB_ALBUMS
                                     GalleryTab.FAVORITES -> GridTestTags.TAB_FAVORITES
+                                    GalleryTab.TRASH -> GridTestTags.TAB_TRASH
                                 },
                             ),
                         )
@@ -264,13 +461,211 @@ internal fun GalleryContent(
                 )
             }
             Box(Modifier.fillMaxSize()) {
-                if (state.tab == GalleryTab.ALBUMS && albumPath == null) {
-                    AlbumsGrid(state.albums, thumbnails, actions.onAlbumClick)
-                } else if (state.sections.isEmpty()) {
-                    EmptyState(state)
-                } else {
-                    GalleryGrid(state, thumbnails, actions)
+                when {
+                    state.tab == GalleryTab.TRASH -> TrashList(state.trashItems, actions.onRestoreTrash)
+                    isAlbumsRoot -> AlbumsAndCollections(
+                        albums = state.albums,
+                        collections = state.virtualAlbums,
+                        thumbnails = thumbnails,
+                        onAlbumClick = actions.onAlbumClick,
+                        onCollectionClick = actions.onOpenCollection,
+                    )
+                    state.sections.isEmpty() -> EmptyState(state)
+                    else -> GalleryGrid(state, thumbnails, actions)
                 }
+            }
+        }
+    }
+
+    nameDialog?.let { dialog ->
+        var text by remember(dialog) { mutableStateOf(dialog.initial) }
+        AlertDialog(
+            onDismissRequest = { nameDialog = null },
+            title = { Text(dialog.title) },
+            text = {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    singleLine = true,
+                    modifier = Modifier.testTag(GridTestTags.DIALOG_INPUT),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        nameDialog = null
+                        dialog.onConfirm(text)
+                    },
+                    modifier = Modifier.testTag(GridTestTags.DIALOG_CONFIRM),
+                ) { Text(dialog.confirmLabel) }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { nameDialog = null },
+                    modifier = Modifier.testTag(GridTestTags.DIALOG_CANCEL),
+                ) { Text("Cancel") }
+            },
+        )
+    }
+
+    confirmDialog?.let { dialog ->
+        AlertDialog(
+            onDismissRequest = { confirmDialog = null },
+            title = { Text(dialog.title) },
+            text = { Text(dialog.text) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDialog = null
+                        dialog.onConfirm()
+                    },
+                    modifier = Modifier.testTag(GridTestTags.DIALOG_CONFIRM),
+                ) { Text(dialog.confirmLabel) }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmDialog = null },
+                    modifier = Modifier.testTag(GridTestTags.DIALOG_CANCEL),
+                ) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (collectionChooser) {
+        AlertDialog(
+            onDismissRequest = { collectionChooser = false },
+            title = { Text("Add to collection") },
+            text = {
+                Column {
+                    for (collection in state.virtualAlbums) {
+                        TextButton(
+                            onClick = {
+                                collectionChooser = false
+                                actions.onBulkAddToCollection(collection.id)
+                            },
+                        ) { Text("${collection.name} (${collection.count})") }
+                    }
+                    TextButton(
+                        onClick = {
+                            collectionChooser = false
+                            nameDialog = NameDialog("New collection", "", "Create") {
+                                actions.onBulkCreateCollection(it)
+                            }
+                        },
+                    ) { Text("New collection…") }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(
+                    onClick = { collectionChooser = false },
+                    modifier = Modifier.testTag(GridTestTags.DIALOG_CANCEL),
+                ) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (albumChooser) {
+        AlertDialog(
+            onDismissRequest = { albumChooser = false },
+            title = { Text("Move to album") },
+            text = {
+                Column {
+                    for (album in state.albums) {
+                        TextButton(
+                            onClick = {
+                                albumChooser = false
+                                actions.onBulkMoveToAlbum(album.path)
+                            },
+                        ) { Text(if (album.path.isEmpty()) "Photos" else album.path) }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(
+                    onClick = { albumChooser = false },
+                    modifier = Modifier.testTag(GridTestTags.DIALOG_CANCEL),
+                ) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun CompactAction(
+    text: String,
+    tag: String,
+    onClick: () -> Unit,
+    color: Color = MaterialTheme.colorScheme.primary,
+    fontSize: Int = 13,
+) {
+    Box(
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 10.dp)
+            .testTag(tag),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text = text, color = color, fontSize = fontSize.sp, maxLines = 1)
+    }
+}
+
+@Composable
+private fun ActionMenu(tag: String, items: List<Pair<String, () -> Unit>>) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        CompactAction(text = "⋮", tag = tag, fontSize = 18, onClick = { open = true })
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            for ((label, action) in items) {
+                DropdownMenuItem(
+                    text = { Text(label) },
+                    onClick = {
+                        open = false
+                        action()
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectionBar(
+    state: GalleryUiState,
+    allFavorite: Boolean,
+    onClear: () -> Unit,
+    onFavorite: () -> Unit,
+    onCollection: () -> Unit,
+    onRemove: () -> Unit,
+    onAlbum: () -> Unit,
+    onTrash: () -> Unit,
+) {
+    Surface(modifier = Modifier.fillMaxWidth().testTag(GridTestTags.SELECTION_BAR), tonalElevation = 4.dp) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = onClear, modifier = Modifier.testTag(GridTestTags.BULK_CLEAR)) {
+                Text("✕ ${state.selectedPaths.size}")
+            }
+            Spacer(Modifier.weight(1f))
+            if (state.collectionId != null) {
+                TextButton(onClick = onRemove, modifier = Modifier.testTag(GridTestTags.BULK_REMOVE)) {
+                    Text("Remove", fontSize = 12.sp)
+                }
+            }
+            TextButton(onClick = onFavorite, modifier = Modifier.testTag(GridTestTags.BULK_FAVORITE)) {
+                Text(if (allFavorite) "♥" else "♡", fontSize = 18.sp)
+            }
+            TextButton(onClick = onCollection, modifier = Modifier.testTag(GridTestTags.BULK_COLLECTION)) {
+                Text("Collection", fontSize = 12.sp)
+            }
+            TextButton(onClick = onAlbum, modifier = Modifier.testTag(GridTestTags.BULK_ALBUM)) {
+                Text("Album", fontSize = 12.sp)
+            }
+            TextButton(onClick = onTrash, modifier = Modifier.testTag(GridTestTags.BULK_TRASH)) {
+                Text("Trash", fontSize = 12.sp)
             }
         }
     }
@@ -279,6 +674,7 @@ internal fun GalleryContent(
 @Composable
 private fun EmptyState(state: GalleryUiState) {
     val text = when {
+        state.collectionId != null -> "This collection is empty"
         state.tab == GalleryTab.ALBUMS -> "This album is empty"
         state.tab == GalleryTab.FAVORITES -> "No favorites yet"
         state.searchQuery.isNotBlank() -> "No photos match your search"
@@ -306,9 +702,7 @@ private fun EmptyState(state: GalleryUiState) {
 private fun SortMenu(sortMode: SortMode, onSort: (SortMode) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        TextButton(onClick = { open = true }, modifier = Modifier.testTag(GridTestTags.SORT)) {
-            Text(sortMode.label, color = MaterialTheme.colorScheme.primary)
-        }
+        CompactAction(text = sortMode.label, tag = GridTestTags.SORT, onClick = { open = true })
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             for (field in SortField.values()) {
                 for (order in SortOrder.values()) {
@@ -327,12 +721,25 @@ private fun SortMenu(sortMode: SortMode, onSort: (SortMode) -> Unit) {
 }
 
 @Composable
-private fun AlbumsGrid(
+private fun SectionLabel(text: String) {
+    Text(
+        text = text,
+        modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 12.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+private fun AlbumsAndCollections(
     albums: List<Album>,
+    collections: List<VirtualAlbum>,
     thumbnails: Map<String, File>,
     onAlbumClick: (String) -> Unit,
+    onCollectionClick: (Long, String) -> Unit,
 ) {
-    if (albums.isEmpty()) {
+    if (albums.isEmpty() && collections.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("No albums found", modifier = Modifier.testTag(GridTestTags.EMPTY))
         }
@@ -345,8 +752,55 @@ private fun AlbumsGrid(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        items(albums, key = { it.path }) { album ->
-            AlbumCard(album, thumbnails[album.coverPhotoPath], onClick = { onAlbumClick(album.path) })
+        if (collections.isNotEmpty()) {
+            item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel("Collections") }
+            items(collections, key = { "c:${it.id}" }) { collection ->
+                CollectionCard(collection, onClick = { onCollectionClick(collection.id, collection.name) })
+            }
+        }
+        if (albums.isNotEmpty()) {
+            item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel("Folders") }
+            items(albums, key = { "a:${it.path}" }) { album ->
+                AlbumCard(album, thumbnails[album.coverPhotoPath], onClick = { onAlbumClick(album.path) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollectionCard(collection: VirtualAlbum, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .aspectRatio(1.4f)
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.secondaryContainer)
+            .clickable(onClick = onClick)
+            .testTag(GridTestTags.COLLECTION_CARD),
+    ) {
+        Text(
+            text = "▣",
+            modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            fontSize = 18.sp,
+        )
+        Row(
+            modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = collection.name,
+                modifier = Modifier.weight(1f),
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "${collection.count}",
+                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f),
+                fontSize = 12.sp,
+            )
         }
     }
 }
@@ -409,6 +863,43 @@ private fun AlbumCard(album: Album, coverThumbnail: File?, onClick: () -> Unit) 
                 color = Color.White.copy(alpha = 0.7f),
                 fontSize = 11.sp,
             )
+        }
+    }
+}
+
+@Composable
+private fun TrashList(items: List<TrashEntry>, onRestore: (TrashEntry) -> Unit) {
+    if (items.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("Trash is empty", modifier = Modifier.testTag(GridTestTags.EMPTY))
+        }
+        return
+    }
+    LazyColumn(Modifier.fillMaxSize().testTag(GridTestTags.TRASH_LIST)) {
+        items(items, key = { it.trashedPath }) { item ->
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+                    .testTag(GridTestTags.TRASH_ITEM),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = File(item.originalPath).name,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "Deleted ${PhotoInfo.formatDateTime(item.deletedAtMs)}",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 11.sp,
+                    )
+                }
+                TextButton(
+                    onClick = { onRestore(item) },
+                    modifier = Modifier.testTag(GridTestTags.TRASH_RESTORE),
+                ) { Text("Restore") }
+            }
         }
     }
 }
@@ -503,7 +994,16 @@ private fun GalleryGrid(
                         DateHeader(state.sections[entry.sectionIndex].header)
                     } else {
                         val row = layout.rowsBySection[entry.sectionIndex][entry.rowIndex]
-                        GridRowView(row, thumbnails, state.rotationTurns, actions.onPhotoClick)
+                        GridRowView(
+                            row = row,
+                            thumbnails = thumbnails,
+                            rotationTurns = state.rotationTurns,
+                            selectedPaths = state.selectedPaths,
+                            onPhotoClick = { photo ->
+                                if (state.selectionMode) actions.onToggleSelected(photo) else actions.onPhotoClick(photo)
+                            },
+                            onPhotoLongClick = actions.onEnterSelection,
+                        )
                     }
                 }
             }
@@ -593,7 +1093,9 @@ private fun GridRowView(
     row: GridRow,
     thumbnails: Map<String, File>,
     rotationTurns: Map<String, Int>,
+    selectedPaths: Set<String>,
     onPhotoClick: (PhotoItem) -> Unit,
+    onPhotoLongClick: (PhotoItem) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth()) {
         Row(
@@ -608,7 +1110,9 @@ private fun GridRowView(
                     photo = item.photo,
                     thumbnail = thumbnails[item.photo.path],
                     turns = rotationTurns[item.photo.path] ?: 0,
+                    selected = item.photo.path in selectedPaths,
                     onClick = { onPhotoClick(item.photo) },
+                    onLongClick = { onPhotoLongClick(item.photo) },
                     modifier = Modifier.width(item.widthDp.dp).fillMaxHeight(),
                 )
             }
@@ -617,19 +1121,22 @@ private fun GridRowView(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PhotoTile(
     photo: PhotoItem,
     thumbnail: File?,
     turns: Int,
+    selected: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     modifier: Modifier,
 ) {
     BoxWithConstraints(
         modifier = modifier
             .clip(RoundedCornerShape(4.dp))
             .background(Color(0xFF2A2A2E))
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .testTag(GridTestTags.TILE),
         contentAlignment = Alignment.Center,
     ) {
@@ -677,6 +1184,19 @@ private fun PhotoTile(
                 color = Color.White,
                 fontSize = 8.sp,
                 fontWeight = FontWeight.SemiBold,
+            )
+        }
+        if (selected) {
+            Text(
+                text = "✓",
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(3.dp)
+                    .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 4.dp),
+                color = MaterialTheme.colorScheme.onPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
             )
         }
     }

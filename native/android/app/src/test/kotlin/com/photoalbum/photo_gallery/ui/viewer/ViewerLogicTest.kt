@@ -31,6 +31,14 @@ class ViewerLogicTest {
     )
 
     @Test
+    fun notesTagsSplitTrimDropEmptyAndDeduplicate() {
+        assertEquals(emptyList<String>(), NotesEdit.parseTags(""))
+        assertEquals(emptyList<String>(), NotesEdit.parseTags(" , ,, "))
+        assertEquals(listOf("beach", "family", "2024"), NotesEdit.parseTags(" beach , family,, 2024 , beach "))
+        assertEquals(listOf("a b"), NotesEdit.parseTags("a b"))
+    }
+
+    @Test
     fun preloadTargetsArePreviousAndNextInsideBounds() {
         assertEquals(listOf(1), NeighborPlanner.preloadTargets(0, 3))
         assertEquals(listOf(0, 2), NeighborPlanner.preloadTargets(1, 3))
