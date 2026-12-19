@@ -118,6 +118,33 @@ object TestFixtures {
         return out
     }
 
+    /** JPEG with an EXIF DateTimeOriginal and SOF dimensions. */
+    fun jpegWithDateAndDimensions(
+        date: String,
+        width: Int,
+        height: Int,
+        orientation: Int = 1,
+    ): ByteArray {
+        val tiffBytes = tiff(original = date)
+        val exifBody = concat("Exif".toByteArray(Charsets.US_ASCII), byteArrayOf(0, 0), tiffBytes)
+        val parts = mutableListOf(
+            byteArrayOf(0xFF.toByte(), 0xD8.toByte()),
+            byteArrayOf(0xFF.toByte(), 0xE1.toByte()),
+            be16(exifBody.size + 2),
+            exifBody,
+        )
+        if (orientation != 1) {
+            val orientationTiff = tiffWithOrientation(orientation)
+            val body = concat("Exif".toByteArray(Charsets.US_ASCII), byteArrayOf(0, 0), orientationTiff)
+            parts.add(byteArrayOf(0xFF.toByte(), 0xE1.toByte()))
+            parts.add(be16(body.size + 2))
+            parts.add(body)
+        }
+        parts.add(sof(width, height))
+        parts.add(byteArrayOf(0xFF.toByte(), 0xD9.toByte()))
+        return concat(*parts.toTypedArray())
+    }
+
     fun jpegWithExifTiff(tiff: ByteArray, withImage: Boolean = false): ByteArray {
         val exifBody = concat("Exif".toByteArray(Charsets.US_ASCII), byteArrayOf(0, 0), tiff)
         val parts = mutableListOf(

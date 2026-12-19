@@ -17,6 +17,7 @@ Status note: [x] items are done on Android unless marked otherwise.
 - [x] Thumbnail cache (FNV-1a key, 320 px, quality 70, atomic, max 3 jobs)
 - [x] Embedded EXIF thumbnail fast path
 - [x] Thumbnail ratio check and regeneration
+- [x] Cached thumbnail check against the original ratio and EXIF orientation
 - [ ] Android image decoder generator wired to the app (code added, not tested on a device)
 - [ ] Cached startup from SQLite, background rescan
 - [ ] Android drive picker and permissions
@@ -24,14 +25,18 @@ Status note: [x] items are done on Android unless marked otherwise.
 
 ## Grid
 
-- [ ] Justified grid with true aspect ratio
-- [ ] 4 zoom levels
-- [ ] Zoom-aware date groups
-- [ ] Top-center date indicator
-- [ ] Sort modes (date taken, name, date modified, size; asc/desc)
-- [ ] Lazy rows with bounded thumbnail requests (18,000-item test)
-- [ ] Video badge on tiles
-- [ ] Placeholders for missing thumbnails
+- [x] Justified grid with true aspect ratio
+- [x] 4 zoom levels
+- [x] Zoom-aware date groups
+- [x] Top-center date indicator
+- [x] Sort modes (date taken, name, date modified, size; asc/desc)
+- [x] Lazy rows with bounded thumbnail requests (18,000-item test)
+- [x] Video badge on tiles
+- [x] Placeholders for missing thumbnails
+- [x] Zoom keeps the same timeline region visible
+- [x] Cached thumbnail ratio check against the original
+- [x] Compose UI tests for the grid screen and ViewModel tests (Robolectric)
+- [ ] Grid screen checked on a real device
 
 ## Viewer
 

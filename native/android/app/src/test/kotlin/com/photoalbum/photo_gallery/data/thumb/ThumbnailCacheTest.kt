@@ -144,6 +144,101 @@ class ThumbnailCacheTest {
     }
 
     @Test
+    fun cachedThumbnailWithWrongRatioIsRegeneratedWhenTrustedRatioIsUnknown() {
+        val source = File(root, "original.jpg")
+        source.writeBytes(TestFixtures.jpegWithDimensions(300, 200))
+        val generator = FakeGenerator(decoded = TestFixtures.jpegWithDimensions(320, 213))
+        val cache = ThumbnailCache(cacheDir, generator)
+        val photo = item(name = "original.jpg")
+        val target = cache.targetFor(photo)
+        cacheDir.mkdirs()
+        target.writeBytes(TestFixtures.jpegWithDimensions(320, 240)) // 1.333 vs 1.5
+
+        val result = cache.get(photo)
+
+        assertEquals(target, result)
+        assertEquals(1, generator.decodeCalls.size)
+        assertArrayEquals(generator.decoded, target.readBytes())
+    }
+
+    @Test
+    fun cachedThumbnailMatchingOriginalRatioIsKept() {
+        val source = File(root, "original.jpg")
+        source.writeBytes(TestFixtures.jpegWithDimensions(300, 200))
+        val generator = FakeGenerator()
+        val cache = ThumbnailCache(cacheDir, generator)
+        val photo = item(name = "original.jpg")
+        val target = cache.targetFor(photo)
+        cacheDir.mkdirs()
+        target.writeBytes(TestFixtures.jpegWithDimensions(320, 213)) // 1.502 vs 1.5
+
+        assertEquals(target, cache.get(photo))
+        assertTrue(generator.decodeCalls.isEmpty())
+    }
+
+    @Test
+    fun cachedThumbnailForRotatedOriginalIsRegenerated() {
+        val source = File(root, "rotated.jpg")
+        // Orientation 3 keeps 300x200 dims, so only the orientation check catches it.
+        source.writeBytes(TestFixtures.jpegWithDimensions(300, 200, orientation = 3))
+        val generator = FakeGenerator(decoded = TestFixtures.jpegWithDimensions(320, 213))
+        val cache = ThumbnailCache(cacheDir, generator)
+        val photo = item(name = "rotated.jpg")
+        val target = cache.targetFor(photo)
+        cacheDir.mkdirs()
+        target.writeBytes(TestFixtures.jpegWithDimensions(320, 213))
+
+        assertEquals(target, cache.get(photo))
+        assertEquals(1, generator.decodeCalls.size)
+    }
+
+    @Test
+    fun orientation6OriginalIsCheckedByDisplayDimensions() {
+        val source = File(root, "turned.jpg")
+        source.writeBytes(TestFixtures.jpegWithDimensions(80, 40, orientation = 6)) // display 40x80
+        val generator = FakeGenerator(decoded = TestFixtures.jpegWithDimensions(240, 320))
+        val cache = ThumbnailCache(cacheDir, generator)
+        val photo = item(name = "turned.jpg")
+        val target = cache.targetFor(photo)
+        cacheDir.mkdirs()
+        target.writeBytes(TestFixtures.jpegWithDimensions(320, 240)) // wrong orientation
+
+        assertEquals(target, cache.get(photo))
+        assertEquals(1, generator.decodeCalls.size)
+        assertArrayEquals(generator.decoded, target.readBytes())
+    }
+
+    @Test
+    fun unreadableCachedThumbnailIsRegeneratedWithoutTrustedRatio() {
+        val source = File(root, "original.jpg")
+        source.writeBytes(TestFixtures.jpegWithDimensions(300, 200))
+        val generator = FakeGenerator()
+        val cache = ThumbnailCache(cacheDir, generator)
+        val photo = item(name = "original.jpg")
+        val target = cache.targetFor(photo)
+        cacheDir.mkdirs()
+        target.writeBytes(byteArrayOf(1, 2, 3))
+
+        assertEquals(target, cache.get(photo))
+        assertEquals(1, generator.decodeCalls.size)
+    }
+
+    @Test
+    fun cachedVideoThumbnailIsKeptWithoutSourceChecks() {
+        val source = File(root, "clip.mp4")
+        source.writeBytes(TestFixtures.jpegWithDimensions(300, 200))
+        val generator = FakeGenerator()
+        val cache = ThumbnailCache(cacheDir, generator)
+        val photo = item(name = "clip.mp4", isVideo = true)
+        val target = cache.targetFor(photo)
+        cacheDir.mkdirs()
+        target.writeBytes(TestFixtures.jpegWithDimensions(320, 240))
+
+        assertEquals(target, cache.get(photo))
+        assertTrue(generator.decodeCalls.isEmpty())
+    }
+
+    @Test
     fun usesEmbeddedThumbnailWithoutDecoding() {
         val source = File(root, "embedded.jpg")
         source.writeBytes(TestFixtures.jpegWithEmbeddedThumb(orientation = 1))

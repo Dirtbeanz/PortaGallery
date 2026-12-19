@@ -44,13 +44,7 @@ class ThumbnailCache(
     fun get(item: PhotoItem, trustedRatio: Double? = null): File? {
         val target = targetFor(item)
         if (target.isFile) {
-            if (trustedRatio == null || trustedRatio <= 0.0) return target
-            val dims = JpegInspector.readDimensions(target)
-            if (dims != null && dims.width > 0 && dims.height > 0) {
-                val ratio = dims.width.toDouble() / dims.height
-                val relative = abs(ratio - trustedRatio) / trustedRatio
-                if (relative <= RATIO_TOLERANCE) return target
-            }
+            if (cachedThumbnailIsValid(target, item, trustedRatio)) return target
             target.delete()
         }
 
@@ -63,6 +57,34 @@ class ThumbnailCache(
         } finally {
             permits.release()
         }
+    }
+
+    /**
+     * Checks a cached thumbnail before the grid shows it. Rules from the
+     * Flutter _readCachedThumbnails: when the original's aspect ratio is
+     * known, compare against it. Otherwise compare the thumbnail against the
+     * original's dimensions, and rebuild thumbnails whose original has an EXIF
+     * rotation or flip that keeps the same aspect ratio.
+     */
+    private fun cachedThumbnailIsValid(
+        target: File,
+        item: PhotoItem,
+        trustedRatio: Double?,
+    ): Boolean {
+        val dims = JpegInspector.readDimensions(target) ?: return false
+        if (dims.width <= 0 || dims.height <= 0) return false
+        val thumbRatio = dims.width.toDouble() / dims.height
+        if (trustedRatio != null && trustedRatio > 0.0) {
+            return abs(thumbRatio - trustedRatio) / trustedRatio <= RATIO_TOLERANCE
+        }
+        if (item.isVideo) return true
+        val source = File(item.path)
+        val original = JpegInspector.readDimensions(source)
+        if (original != null && original.width > 0 && original.height > 0) {
+            val originalRatio = original.width.toDouble() / original.height
+            if (abs(thumbRatio - originalRatio) / originalRatio > RATIO_TOLERANCE) return false
+        }
+        return JpegInspector.readOrientation(source) !in UNSAFE_CACHED_ORIENTATIONS
     }
 
     private fun makeThumbnail(item: PhotoItem): ByteArray? {
@@ -117,5 +139,9 @@ class ThumbnailCache(
         const val EMBEDDED_MIN_SIDE = 128
         const val EMBEDDED_MAX_BYTES = 2 * 1024 * 1024
         const val RATIO_TOLERANCE = 0.05
+
+        // Orientations 6 and 8 swap dimensions, so the ratio check catches
+        // them. These keep the same dimensions but still change the pixels.
+        private val UNSAFE_CACHED_ORIENTATIONS = setOf(2, 3, 4, 5, 7)
     }
 }
