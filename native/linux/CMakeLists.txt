@@ -19,8 +19,14 @@ add_library(portagallery_core STATIC
     src/database.cpp
     src/exif.h
     src/exif.cpp
+    src/libraryops.h
+    src/libraryops.cpp
     src/mediatypes.h
     src/mediatypes.cpp
+    src/photoinfo.h
+    src/photoinfo.cpp
+    src/viewerstate.h
+    src/viewerstate.cpp
     src/scanner.h
     src/scanner.cpp
     src/thumbnails.h
@@ -33,6 +39,8 @@ qt_add_executable(portagallery
     src/main.cpp
     src/mainwindow.h
     src/mainwindow.cpp
+    src/viewerwidget.h
+    src/viewerwidget.cpp
 )
 target_link_libraries(portagallery PRIVATE portagallery_core Qt6::Widgets Qt6::Concurrent)
 
@@ -51,5 +59,8 @@ add_qt_test(tst_apppaths)
 add_qt_test(tst_configstore)
 add_qt_test(tst_database)
 add_qt_test(tst_exif)
+add_qt_test(tst_libraryops)
+add_qt_test(tst_photoinfo)
 add_qt_test(tst_scanner)
 add_qt_test(tst_thumbnails)
+add_qt_test(tst_viewerstate)

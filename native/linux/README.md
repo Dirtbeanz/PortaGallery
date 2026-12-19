@@ -3,15 +3,17 @@
 Native Linux app, C++20 + Qt 6 Widgets. See `native/docs/native-spec.md` for
 the shared rules.
 
-Current state: Linux milestone started. The engine is in place with Qt tests:
+Current state: Linux milestone in progress. The engine is in place with Qt tests:
 app data paths, `config.json`, SQLite v9 database (same schema as Flutter and
 Android), folder scanner, JPEG EXIF date/orientation/dimensions/embedded
 thumbnail readers, and thumbnail cache. The window picks a library folder,
 scans it off the UI thread, and shows a thumbnail grid with zoom, hidden-folder
-toggle, rescan, and double-click to open in the system app.
+toggle, and rescan. Double-click opens the viewer: previous/next, zoom and pan,
+keyboard shortcuts, JPEG EXIF info panel, rotation, favorite, and trash.
 
-Not yet on Linux: HEIC/video dates, full viewer, albums/collections, trash,
-duplicates, import/export, map, video playback, AppImage.
+Not yet on Linux: HEIC/video dates, date edit and notes editor in viewer,
+albums/collections, search, bulk actions, trash screen, duplicates,
+import/export, map, video playback, AppImage.
 
 ## Build and test
 

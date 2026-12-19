@@ -2,10 +2,10 @@
 
 #include "apppaths.h"
 #include "thumbnails.h"
+#include "viewerwidget.h"
 
 #include <QAction>
 #include <QColor>
-#include <QDesktopServices>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -22,7 +22,6 @@
 #include <QRunnable>
 #include <QSlider>
 #include <QStatusBar>
-#include <QUrl>
 #include <QVBoxLayout>
 #include <QWidget>
 #include <QtConcurrent>
@@ -251,11 +250,16 @@ void MainWindow::applyZoom(int level)
 
 void MainWindow::onItemDoubleClicked()
 {
-    if (auto *row = m_grid->currentItem()) {
-        const int index = row->data(Qt::UserRole).toInt();
-        if (index >= 0 && index < m_items.size())
-            QDesktopServices::openUrl(QUrl::fromLocalFile(m_items[index].path));
-    }
+    auto *row = m_grid->currentItem();
+    if (!row)
+        return;
+    const int index = row->data(Qt::UserRole).toInt();
+    if (index < 0 || index >= m_items.size())
+        return;
+    ViewerDialog viewer(m_items, index, m_config.libraryPath, &m_db, this);
+    viewer.exec();
+    if (viewer.changed())
+        rescan();
 }
 
 void MainWindow::updateStatus()

@@ -1,0 +1,476 @@
+#include "viewerwidget.h"
+
+#include "libraryops.h"
+#include "photoinfo.h"
+
+#include <QDateTime>
+#include <QHBoxLayout>
+#include <QImageReader>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QMessageBox>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPushButton>
+#include <QTransform>
+#include <QVBoxLayout>
+#include <QWheelEvent>
+#include <algorithm>
+#include <cmath>
+
+ImageView::ImageView(QWidget *parent) : QWidget(parent)
+{
+    setMinimumSize(480, 360);
+    setFocusPolicy(Qt::StrongFocus);
+    setMouseTracking(false);
+}
+
+void ImageView::setImage(const QImage &image)
+{
+    m_image = image;
+    m_message.clear();
+    m_offset = QPointF();
+    clampOffset();
+    update();
+}
+
+void ImageView::setMessage(const QString &message)
+{
+    m_image = QImage();
+    m_message = message;
+    m_offset = QPointF();
+    update();
+}
+
+void ImageView::setZoom(double zoom)
+{
+    m_zoom = std::max(1.0, zoom);
+    if (m_zoom <= 1.0)
+        m_offset = QPointF();
+    clampOffset();
+    update();
+}
+
+void ImageView::clampOffset()
+{
+    if (m_image.isNull() || m_zoom <= 1.0) {
+        m_offset = QPointF();
+        return;
+    }
+    const double fit = std::min(double(width()) / m_image.width(), double(height()) / m_image.height());
+    const double scale = fit * m_zoom;
+    const double maxX = std::max(0.0, (m_image.width() * scale - width()) / 2.0);
+    const double maxY = std::max(0.0, (m_image.height() * scale - height()) / 2.0);
+    m_offset.setX(std::clamp(m_offset.x(), -maxX, maxX));
+    m_offset.setY(std::clamp(m_offset.y(), -maxY, maxY));
+}
+
+void ImageView::paintEvent(QPaintEvent *)
+{
+    QPainter painter(this);
+    painter.fillRect(rect(), QColor(24, 24, 28));
+    if (m_image.isNull()) {
+        painter.setPen(QColor(190, 190, 200));
+        painter.drawText(rect(), Qt::AlignCenter | Qt::TextWordWrap, m_message);
+        return;
+    }
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    const double fit = std::min(double(width()) / m_image.width(), double(height()) / m_image.height());
+    const double scale = fit * m_zoom;
+    const QSizeF size(m_image.width() * scale, m_image.height() * scale);
+    const QPointF center(width() / 2.0 + m_offset.x(), height() / 2.0 + m_offset.y());
+    const QRectF target(center.x() - size.width() / 2.0, center.y() - size.height() / 2.0,
+                        size.width(), size.height());
+    painter.drawImage(target, m_image);
+}
+
+void ImageView::wheelEvent(QWheelEvent *event)
+{
+    if (event->angleDelta().y() != 0) {
+        emit zoomStepRequested(event->angleDelta().y() > 0 ? 1 : -1);
+        event->accept();
+        return;
+    }
+    QWidget::wheelEvent(event);
+}
+
+void ImageView::mousePressEvent(QMouseEvent *event)
+{
+    if (event->button() == Qt::LeftButton && !m_image.isNull() && m_zoom > 1.0) {
+        m_dragging = true;
+        m_lastPos = event->position();
+        setCursor(Qt::ClosedHandCursor);
+        event->accept();
+        return;
+    }
+    QWidget::mousePressEvent(event);
+}
+
+void ImageView::mouseMoveEvent(QMouseEvent *event)
+{
+    if (m_dragging) {
+        m_offset += event->position() - m_lastPos;
+        m_lastPos = event->position();
+        clampOffset();
+        update();
+        event->accept();
+        return;
+    }
+    QWidget::mouseMoveEvent(event);
+}
+
+void ImageView::mouseReleaseEvent(QMouseEvent *event)
+{
+    if (event->button() == Qt::LeftButton && m_dragging) {
+        m_dragging = false;
+        unsetCursor();
+        event->accept();
+        return;
+    }
+    QWidget::mouseReleaseEvent(event);
+}
+
+void ImageView::mouseDoubleClickEvent(QMouseEvent *event)
+{
+    emit resetRequested();
+    event->accept();
+}
+
+void ImageView::resizeEvent(QResizeEvent *event)
+{
+    clampOffset();
+    QWidget::resizeEvent(event);
+}
+
+namespace {
+
+QString html(const QString &text)
+{
+    return text.toHtmlEscaped();
+}
+
+QString infoLine(const QString &label, const QString &value)
+{
+    if (value.isEmpty())
+        return {};
+    return QStringLiteral("<b>%1:</b> %2<br>").arg(html(label), html(value));
+}
+
+} // namespace
+
+ViewerDialog::ViewerDialog(QVector<PhotoItem> items, int startIndex, const QString &libraryRoot,
+                           Database *db, QWidget *parent)
+    : QDialog(parent),
+      m_items(std::move(items)),
+      m_state(m_items.size()),
+      m_libraryRoot(libraryRoot),
+      m_db(db)
+{
+    setWindowTitle(QStringLiteral("PortaGallery Viewer"));
+    resize(1200, 800);
+    setModal(true);
+    m_state.setIndex(startIndex);
+
+    if (m_db && m_db->isOpen()) {
+        m_rotations = m_db->rotationOverrides();
+        for (const QString &path : m_db->favoritePaths())
+            m_favorites.insert(path);
+        m_dateOverrides = m_db->dateOverrides();
+    }
+
+    auto *root = new QVBoxLayout(this);
+    auto *top = new QHBoxLayout();
+    auto *previous = new QPushButton(QStringLiteral("◀ Previous"), this);
+    previous->setToolTip(QStringLiteral("Previous photo (Left)"));
+    auto *next = new QPushButton(QStringLiteral("Next ▶"), this);
+    next->setToolTip(QStringLiteral("Next photo (Right)"));
+    m_counter = new QLabel(this);
+    m_zoomLabel = new QLabel(this);
+    m_favoriteButton = new QPushButton(this);
+    m_favoriteButton->setToolTip(QStringLiteral("Toggle favorite (F)"));
+    auto *rotateLeft = new QPushButton(QStringLiteral("⟲ Rotate left"), this);
+    rotateLeft->setToolTip(QStringLiteral("Rotate left (Shift+R)"));
+    auto *rotateRight = new QPushButton(QStringLiteral("⟳ Rotate right"), this);
+    rotateRight->setToolTip(QStringLiteral("Rotate right (R)"));
+    auto *trash = new QPushButton(QStringLiteral("Trash"), this);
+    trash->setToolTip(QStringLiteral("Move to trash (Delete)"));
+    auto *close = new QPushButton(QStringLiteral("Close"), this);
+    close->setToolTip(QStringLiteral("Close viewer (Esc)"));
+    for (QPushButton *button : {previous, next, m_favoriteButton, rotateLeft, rotateRight, trash, close})
+        button->setFocusPolicy(Qt::NoFocus);
+
+    top->addWidget(previous);
+    top->addWidget(next);
+    top->addWidget(m_counter);
+    top->addSpacing(12);
+    top->addWidget(m_zoomLabel);
+    top->addStretch(1);
+    top->addWidget(m_favoriteButton);
+    top->addWidget(rotateLeft);
+    top->addWidget(rotateRight);
+    top->addWidget(trash);
+    top->addWidget(close);
+    root->addLayout(top);
+
+    auto *body = new QHBoxLayout();
+    m_view = new ImageView(this);
+    body->addWidget(m_view, 1);
+    m_info = new QLabel(this);
+    m_info->setTextFormat(Qt::RichText);
+    m_info->setWordWrap(true);
+    m_info->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    m_info->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_info->setMinimumWidth(260);
+    m_info->setMaximumWidth(300);
+    m_info->setStyleSheet(QStringLiteral("padding: 8px;"));
+    body->addWidget(m_info);
+    root->addLayout(body, 1);
+
+    auto *hint = new QLabel(QStringLiteral(
+        "←/→: previous/next · Home/End: first/last · +/- or wheel: zoom · 0 or double-click: fit · "
+        "R: rotate right · Shift+R: rotate left · F: favorite · Delete: trash · Esc: close"), this);
+    hint->setWordWrap(true);
+    hint->setStyleSheet(QStringLiteral("color: #888; padding: 4px;"));
+    root->addWidget(hint);
+
+    connect(previous, &QPushButton::clicked, this, [this] { navigate(-1); });
+    connect(next, &QPushButton::clicked, this, [this] { navigate(1); });
+    connect(rotateLeft, &QPushButton::clicked, this, [this] { rotate(-1); });
+    connect(rotateRight, &QPushButton::clicked, this, [this] { rotate(1); });
+    connect(m_favoriteButton, &QPushButton::clicked, this, &ViewerDialog::toggleFavorite);
+    connect(trash, &QPushButton::clicked, this, &ViewerDialog::trashCurrent);
+    connect(close, &QPushButton::clicked, this, &QDialog::accept);
+    connect(m_view, &ImageView::zoomStepRequested, this, [this](int direction) {
+        if (direction > 0)
+            m_state.zoomIn();
+        else
+            m_state.zoomOut();
+        applyZoom();
+    });
+    connect(m_view, &ImageView::resetRequested, this, [this] {
+        m_state.resetZoom();
+        applyZoom();
+    });
+
+    if (m_items.isEmpty())
+        accept();
+    else
+        loadCurrent();
+}
+
+void ViewerDialog::loadCurrent()
+{
+    if (m_items.isEmpty() || m_state.index() < 0 || m_state.index() >= m_items.size())
+        return;
+    const PhotoItem &item = m_items[m_state.index()];
+    QImage image;
+    if (!item.isVideo) {
+        QImageReader reader(item.path);
+        reader.setAutoTransform(true);
+        image = reader.read();
+    }
+    m_state.setRotationTurns(m_rotations.value(item.path, 0));
+    const int turns = m_state.rotationTurns();
+    if (!image.isNull() && turns != 0)
+        image = image.transformed(QTransform().rotate(90 * turns));
+
+    if (image.isNull()) {
+        m_view->setMessage(item.isVideo
+                               ? QStringLiteral("Video preview is not available on Linux yet.")
+                               : QStringLiteral("Could not load this image."));
+    } else {
+        m_view->setImage(image);
+    }
+    applyZoom();
+    updateInfo();
+    updateButtons();
+}
+
+void ViewerDialog::applyZoom()
+{
+    m_view->setZoom(m_state.zoom());
+    m_zoomLabel->setText(QStringLiteral("Zoom %1%").arg(qRound(m_state.zoom() * 100)));
+}
+
+void ViewerDialog::updateButtons()
+{
+    m_counter->setText(QStringLiteral("%1 / %2").arg(m_state.index() + 1).arg(m_state.count()));
+    const PhotoItem &item = m_items[m_state.index()];
+    const bool favorite = m_favorites.contains(item.path);
+    m_favoriteButton->setText(favorite ? QStringLiteral("★ Favorite") : QStringLiteral("☆ Favorite"));
+}
+
+QString ViewerDialog::buildInfoHtml() const
+{
+    if (m_items.isEmpty() || m_state.index() >= m_items.size())
+        return {};
+    const PhotoItem &item = m_items[m_state.index()];
+    const PhotoMetadata meta = PhotoInfo::read(item.path);
+    const int turns = m_state.rotationTurns();
+
+    QString out;
+    out += QStringLiteral("<b>%1</b><br><br>").arg(html(item.name));
+    out += infoLine(QStringLiteral("Folder"), item.album.isEmpty() ? QStringLiteral("Library root") : item.album);
+    if (meta.width > 0 && meta.height > 0)
+        out += infoLine(QStringLiteral("Dimensions"), QStringLiteral("%1 × %2").arg(meta.width).arg(meta.height));
+    const auto overrideDate = m_dateOverrides.constFind(item.path);
+    const qint64 dateMs = overrideDate != m_dateOverrides.constEnd() ? *overrideDate
+                          : meta.dateTakenMs ? *meta.dateTakenMs
+                                             : item.modifiedAtMs;
+    out += infoLine(overrideDate != m_dateOverrides.constEnd() ? QStringLiteral("Date taken (override)")
+                                                               : QStringLiteral("Date taken"),
+                    QDateTime::fromMSecsSinceEpoch(dateMs).toString(QStringLiteral("yyyy-MM-dd HH:mm")));
+    out += infoLine(QStringLiteral("Camera make"), meta.cameraMake);
+    out += infoLine(QStringLiteral("Camera model"), meta.cameraModel);
+    out += infoLine(QStringLiteral("ISO"), meta.iso);
+    out += infoLine(QStringLiteral("Aperture"), meta.aperture);
+    out += infoLine(QStringLiteral("Shutter"), meta.shutterSpeed);
+    out += infoLine(QStringLiteral("Focal length"), meta.focalLength);
+    if (meta.gpsLatitude && meta.gpsLongitude) {
+        out += infoLine(QStringLiteral("Location"),
+                        QStringLiteral("%1, %2").arg(*meta.gpsLatitude, 0, 'f', 5).arg(*meta.gpsLongitude, 0, 'f', 5));
+    }
+    out += infoLine(QStringLiteral("Rotate"), QStringLiteral("%1°").arg(turns * 90));
+    out += infoLine(QStringLiteral("Favorite"), m_favorites.contains(item.path) ? QStringLiteral("Yes") : QStringLiteral("No"));
+    out += infoLine(QStringLiteral("Type"), item.isVideo ? QStringLiteral("Video") : QStringLiteral("Photo"));
+    return out;
+}
+
+void ViewerDialog::updateInfo()
+{
+    m_info->setText(buildInfoHtml());
+}
+
+void ViewerDialog::navigate(int delta)
+{
+    if (m_state.count() <= 1)
+        return;
+    if (delta > 0)
+        m_state.next();
+    else
+        m_state.previous();
+    m_state.resetZoom();
+    loadCurrent();
+}
+
+void ViewerDialog::rotate(int delta)
+{
+    if (m_items.isEmpty())
+        return;
+    const QString path = m_items[m_state.index()].path;
+    if (delta > 0)
+        m_state.rotateRight();
+    else
+        m_state.rotateLeft();
+    const int turns = m_state.rotationTurns();
+    m_rotations.insert(path, turns);
+    if (m_db && m_db->isOpen())
+        m_db->setRotationOverride(path, turns);
+    m_state.resetZoom();
+    loadCurrent();
+}
+
+void ViewerDialog::toggleFavorite()
+{
+    if (m_items.isEmpty())
+        return;
+    const QString path = m_items[m_state.index()].path;
+    if (m_favorites.contains(path)) {
+        m_favorites.remove(path);
+        if (m_db && m_db->isOpen())
+            m_db->removeFavorite(path);
+    } else {
+        m_favorites.insert(path);
+        if (m_db && m_db->isOpen())
+            m_db->addFavorite(path, QDateTime::currentMSecsSinceEpoch());
+    }
+    updateInfo();
+    updateButtons();
+}
+
+void ViewerDialog::trashCurrent()
+{
+    if (m_items.isEmpty())
+        return;
+    const int index = m_state.index();
+    const PhotoItem item = m_items[index];
+    const auto answer = QMessageBox::question(
+        this, QStringLiteral("Move to trash"),
+        QStringLiteral("Move \"%1\" to the trash?").arg(item.name));
+    if (answer != QMessageBox::Yes)
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const auto entry = LibraryOps::trashPhoto(m_libraryRoot, item.path, now);
+    if (!entry) {
+        QMessageBox::warning(this, QStringLiteral("Move to trash"),
+                             QStringLiteral("Could not move the file to the trash."));
+        return;
+    }
+    if (m_db && m_db->isOpen())
+        m_db->addTrashItem(*entry);
+    m_changed = true;
+    m_favorites.remove(item.path);
+    m_rotations.remove(item.path);
+    m_items.remove(index);
+    if (m_items.isEmpty()) {
+        accept();
+        return;
+    }
+    m_state.setCount(static_cast<int>(m_items.size()));
+    m_state.setIndex(std::min(index, static_cast<int>(m_items.size()) - 1));
+    m_state.resetZoom();
+    loadCurrent();
+}
+
+void ViewerDialog::keyPressEvent(QKeyEvent *event)
+{
+    const int key = event->key();
+    const bool shift = event->modifiers().testFlag(Qt::ShiftModifier);
+    switch (key) {
+    case Qt::Key_Left:
+        navigate(-1);
+        return;
+    case Qt::Key_Right:
+        navigate(1);
+        return;
+    case Qt::Key_Home:
+        if (m_state.first()) {
+            m_state.resetZoom();
+            loadCurrent();
+        }
+        return;
+    case Qt::Key_End:
+        if (m_state.last()) {
+            m_state.resetZoom();
+            loadCurrent();
+        }
+        return;
+    case Qt::Key_Plus:
+    case Qt::Key_Equal:
+        m_state.zoomIn();
+        applyZoom();
+        return;
+    case Qt::Key_Minus:
+        m_state.zoomOut();
+        applyZoom();
+        return;
+    case Qt::Key_0:
+        m_state.resetZoom();
+        applyZoom();
+        return;
+    case Qt::Key_F:
+        toggleFavorite();
+        return;
+    case Qt::Key_R:
+        rotate(shift ? -1 : 1);
+        return;
+    case Qt::Key_Delete:
+        trashCurrent();
+        return;
+    case Qt::Key_Escape:
+        reject();
+        return;
+    default:
+        QDialog::keyPressEvent(event);
+    }
+}
