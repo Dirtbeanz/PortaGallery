@@ -101,7 +101,7 @@ Started after Android reached parity. Engine is done and tested with CTest.
 - [x] Favorites view, search, bulk actions, album rename/dissolve/delete (Linux)
 - [x] Duplicates finder and cleanup (Linux)
 - [x] Import to album/root, export with unique names, CSV report (Linux)
-- [ ] Settings, diagnostic log, drive banner, map (Linux)
+- [x] Settings screen, diagnostic log, drive-missing banner, map (Linux)
 - [ ] Video playback (libmpv), open with system player (Linux)
 - [ ] AppImage packaging (Linux)
 

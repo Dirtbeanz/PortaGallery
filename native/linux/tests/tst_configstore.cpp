@@ -22,6 +22,7 @@ void TestConfigStore::missingFileGivesDefaults()
     ConfigStore store(QDir(temp.path()).filePath("config.json"));
     store.load();
     QVERIFY(!store.isConfigured);
+    QVERIFY(!store.hasLibrary());
     QVERIFY(store.libraryPath.isEmpty());
     QVERIFY(!store.showHiddenFolders);
 }
@@ -63,6 +64,7 @@ void TestConfigStore::missingLibraryFolderIsNotConfigured()
     ConfigStore again(QDir(temp.path()).filePath("config.json"));
     again.load();
     QVERIFY(!again.isConfigured);
+    QVERIFY(again.hasLibrary());
     QCOMPARE(again.libraryPath, QDir(temp.path()).filePath("does-not-exist"));
 }
 

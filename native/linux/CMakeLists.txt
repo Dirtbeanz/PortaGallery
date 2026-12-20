@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Concurrent Test)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Concurrent Test Network)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SQLITE3 REQUIRED IMPORTED_TARGET sqlite3)
 
@@ -17,14 +17,20 @@ add_library(portagallery_core STATIC
     src/configstore.cpp
     src/database.h
     src/database.cpp
+    src/diagnostics.h
+    src/diagnostics.cpp
     src/duplicates.h
     src/duplicates.cpp
     src/exif.h
     src/exif.cpp
+    src/gps.h
+    src/gps.cpp
     src/librarymodel.h
     src/librarymodel.cpp
     src/libraryops.h
     src/libraryops.cpp
+    src/mapprojection.h
+    src/mapprojection.cpp
     src/mediatypes.h
     src/mediatypes.cpp
     src/organize.h
@@ -49,10 +55,12 @@ qt_add_executable(portagallery
     src/main.cpp
     src/mainwindow.h
     src/mainwindow.cpp
+    src/mapview.h
+    src/mapview.cpp
     src/viewerwidget.h
     src/viewerwidget.cpp
 )
-target_link_libraries(portagallery PRIVATE portagallery_core Qt6::Widgets Qt6::Concurrent)
+target_link_libraries(portagallery PRIVATE portagallery_core Qt6::Widgets Qt6::Concurrent Qt6::Network)
 
 install(TARGETS portagallery RUNTIME DESTINATION bin)
 
@@ -68,10 +76,13 @@ endfunction()
 add_qt_test(tst_apppaths)
 add_qt_test(tst_configstore)
 add_qt_test(tst_database)
+add_qt_test(tst_diagnostics)
 add_qt_test(tst_duplicates)
 add_qt_test(tst_exif)
+add_qt_test(tst_gps)
 add_qt_test(tst_librarymodel)
 add_qt_test(tst_libraryops)
+add_qt_test(tst_mapprojection)
 add_qt_test(tst_organize)
 add_qt_test(tst_photoinfo)
 add_qt_test(tst_report)

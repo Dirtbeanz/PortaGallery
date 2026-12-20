@@ -15,6 +15,9 @@ public:
     bool saveLibraryPath(const QString &path);
     bool saveShowHiddenFolders(bool value);
 
+    /** True when a library path is saved, even if the folder is missing. */
+    bool hasLibrary() const { return !libraryPath.trimmed().isEmpty(); }
+
     QString libraryPath;       ///< Empty when not set.
     bool isConfigured = false; ///< Library path is set and the folder exists.
     bool showHiddenFolders = false;

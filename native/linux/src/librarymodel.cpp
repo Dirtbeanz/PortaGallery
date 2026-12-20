@@ -107,6 +107,15 @@ void LibraryModel::rescan(const QString &root, bool showHidden)
     startScan(root, showHidden);
 }
 
+void LibraryModel::loadCached(const QString &root)
+{
+    QVector<PhotoItem> cached;
+    if (m_db && m_db->isOpen())
+        cached = cachedPhotosForRoot(m_db->loadPhotoCache(), root);
+    m_photos = cached;
+    emit photosChanged(m_photos);
+}
+
 void LibraryModel::startScan(const QString &root, bool showHidden)
 {
     m_scanning = true;

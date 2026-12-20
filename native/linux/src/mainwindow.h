@@ -2,6 +2,8 @@
 
 #include "configstore.h"
 #include "database.h"
+#include "diagnostics.h"
+#include "mapview.h"
 #include "scanner.h"
 
 #include <QMainWindow>
@@ -11,6 +13,8 @@
 #include <memory>
 
 class LibraryModel;
+class QAction;
+class QCheckBox;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -19,6 +23,7 @@ class QPushButton;
 class QSlider;
 class QStackedWidget;
 class QTabBar;
+class QTimer;
 
 enum class GridMode { All, Album, Collection, Favorites };
 
@@ -59,6 +64,13 @@ private slots:
     void importPhotos();
     void exportSelected();
     void writeBackupReport();
+    void onDriveTick();
+    void retryDrive();
+    void refreshSettings();
+    void rebuildThumbnails();
+    void copyLogToDownloads();
+    void scanMap();
+    void onMapPhotoActivated(const QString &path);
 
 private:
     void showGrid(const QVector<PhotoItem> &photos);
@@ -70,6 +82,7 @@ private:
     void refreshCollectionsList();
     void refreshTrashList();
     void populateDuplicatesList();
+    void setDriveMissing(bool missing);
     void openAlbum(const QString &path);
     void openCollection(qint64 id, const QString &name);
     void addSelectedToCollection();
@@ -80,6 +93,7 @@ private:
     void updateStatus();
     void updateGridHeader();
 
+    DiagnosticLog m_diagnostics;
     ConfigStore m_config;
     Database m_db;
     LibraryModel *m_model = nullptr;
@@ -98,13 +112,25 @@ private:
     QPushButton *m_albumRenameButton = nullptr;
     QPushButton *m_albumDissolveButton = nullptr;
     QPushButton *m_albumDeleteButton = nullptr;
-    QListWidget *m_duplicatesList = nullptr;
-    QLabel *m_duplicatesStatus = nullptr;
+    QPushButton *m_driveBanner = nullptr;
     QPushButton *m_duplicatesTrashButton = nullptr;
     QPushButton *m_duplicatesRescanButton = nullptr;
+    QLabel *m_duplicatesStatus = nullptr;
+    QListWidget *m_duplicatesList = nullptr;
     QListWidget *m_albumList = nullptr;
     QListWidget *m_collectionList = nullptr;
     QListWidget *m_trashList = nullptr;
+    QLabel *m_settingsPath = nullptr;
+    QLabel *m_settingsStats = nullptr;
+    QCheckBox *m_settingsHidden = nullptr;
+    QLabel *m_settingsLogPath = nullptr;
+    QPushButton *m_settingsCopyLogButton = nullptr;
+    MapView *m_mapView = nullptr;
+    QLabel *m_mapStatus = nullptr;
+    QLabel *m_mapEmpty = nullptr;
+    QPushButton *m_mapRescanButton = nullptr;
+    QAction *m_hiddenAction = nullptr;
+    QTimer *m_driveTimer = nullptr;
     QVector<TrashEntry> m_trashItems;
     GridMode m_gridMode = GridMode::All;
     QString m_albumPath;
@@ -114,9 +140,13 @@ private:
     QThreadPool m_workPool;
     std::shared_ptr<std::atomic_bool> m_generation;
     std::shared_ptr<std::atomic_bool> m_duplicateGeneration;
+    std::shared_ptr<std::atomic_bool> m_mapGeneration;
     QVector<QVector<PhotoItem>> m_duplicateGroups;
     QSet<QString> m_duplicateSelected;
     bool m_duplicateScanning = false;
+    bool m_driveMissing = false;
+    int m_driveMisses = 0;
+    int m_cacheCount = 0;
     QVector<PhotoItem> m_items;     ///< All library photos.
     QVector<PhotoItem> m_displayed; ///< Photos in the grid (all, album, collection, or favorites).
     QSet<QString> m_favorites;

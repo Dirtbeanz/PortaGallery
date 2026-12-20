@@ -17,13 +17,18 @@ Albums can be renamed, dissolved into the root, or deleted to the trash.
 A Duplicates tab finds files with the same size and the same first and last
 64 KB, and moves selected copies to the trash. The Photos menu imports files
 to the root or an album (stamping the capture date), exports selected photos
-with unique names, and writes a CSV backup report to Downloads. Double-click
+with unique names, and writes a CSV backup report to Downloads. A Settings
+tab shows the library path, counts, hidden-folder toggle, rescan, thumbnail
+rebuild, duplicate shortcut, config and diagnostic log paths, and version.
+A bounded diagnostic log records app and scan events. A banner warns when the
+library folder is missing and retries when it returns. A Map tab places photos
+with JPEG GPS tags on an online OpenStreetMap tile map. Double-click
 opens the viewer: previous/next, zoom and pan, keyboard
 shortcuts, JPEG EXIF info panel, rotation, favorite, date edit with clear, tags
 and comment editor, and trash.
 
-Not yet on Linux: HEIC/video dates, settings, diagnostic log, drive banner,
-map, video playback, AppImage.
+Not yet on Linux: HEIC/video dates, justified grid with sort and date groups,
+video playback, open with system player, AppImage.
 
 ## Build and test
 

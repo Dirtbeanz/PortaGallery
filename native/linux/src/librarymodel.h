@@ -27,6 +27,8 @@ public:
     void loadCachedAndRescan(const QString &root, bool showHidden);
     /** Start a background rescan. Clear the current photo list first. */
     void rescan(const QString &root, bool showHidden);
+    /** Show only the cached rows under [root], without scanning. */
+    void loadCached(const QString &root);
 
     static PhotoItem photoFromCache(const CachedPhoto &row);
     static CachedPhoto cachedFromPhoto(const PhotoItem &item);

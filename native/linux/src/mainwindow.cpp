@@ -2,6 +2,7 @@
 
 #include "apppaths.h"
 #include "duplicates.h"
+#include "gps.h"
 #include "librarymodel.h"
 #include "mediatypes.h"
 #include "report.h"
@@ -12,11 +13,14 @@
 #include "viewerwidget.h"
 
 #include <QAction>
+#include <QCheckBox>
 #include <QColor>
 #include <QDateTime>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFont>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QImage>
@@ -29,6 +33,7 @@
 #include <QPixmap>
 #include <QPointer>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSignalBlocker>
 #include <QRunnable>
 #include <QSlider>
@@ -36,6 +41,8 @@
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QTabBar>
+#include <QTimer>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <QWidget>
 #include <functional>
@@ -99,6 +106,7 @@ QWidget *makeListPage(QWidget *parent, QListWidget *&list, const QString &hint,
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent),
+      m_diagnostics(AppPaths::dataDir()),
       m_config(AppPaths::configFile()),
       m_thumbPool()
 {
@@ -106,6 +114,8 @@ MainWindow::MainWindow(QWidget *parent)
     resize(1100, 750);
     m_thumbPool.setMaxThreadCount(3);
     m_workPool.setMaxThreadCount(1);
+    m_diagnostics.start();
+    m_diagnostics.log(QStringLiteral("APP start version=2.0.0"));
 
     m_config.load();
     if (!m_db.open(AppPaths::databaseFile()))
@@ -123,7 +133,15 @@ MainWindow::MainWindow(QWidget *parent)
     m_tabs->addTab(QStringLiteral("Favorites"));
     m_tabs->addTab(QStringLiteral("Trash"));
     m_tabs->addTab(QStringLiteral("Duplicates"));
+    m_tabs->addTab(QStringLiteral("Map"));
+    m_tabs->addTab(QStringLiteral("Settings"));
     rootLayout->addWidget(m_tabs);
+
+    m_driveBanner = new QPushButton(QStringLiteral("Storage drive not connected. Click to retry."), central);
+    m_driveBanner->setFocusPolicy(Qt::NoFocus);
+    m_driveBanner->setStyleSheet(QStringLiteral("QPushButton { background: #b3261e; color: white; text-align: left; padding: 8px; border: none; }"));
+    m_driveBanner->setVisible(false);
+    rootLayout->addWidget(m_driveBanner);
 
     m_pages = new QStackedWidget(central);
     rootLayout->addWidget(m_pages, 1);
@@ -225,6 +243,101 @@ MainWindow::MainWindow(QWidget *parent)
         layout->addLayout(row);
         m_pages->addWidget(page);
     }
+    // Page 5: map.
+    {
+        auto *page = new QWidget(central);
+        auto *layout = new QVBoxLayout(page);
+        auto *row = new QHBoxLayout();
+        m_mapRescanButton = new QPushButton(QStringLiteral("Rescan"), page);
+        m_mapRescanButton->setFocusPolicy(Qt::NoFocus);
+        m_mapStatus = new QLabel(page);
+        row->addWidget(m_mapRescanButton);
+        row->addWidget(m_mapStatus, 1);
+        layout->addLayout(row);
+        m_mapView = new MapView(page);
+        m_mapView->setVisible(false);
+        layout->addWidget(m_mapView, 1);
+        m_mapEmpty = new QLabel(QStringLiteral("No photos with location data"), page);
+        m_mapEmpty->setAlignment(Qt::AlignCenter);
+        layout->addWidget(m_mapEmpty, 1);
+        m_pages->addWidget(page);
+    }
+    // Page 6: settings.
+    {
+        auto *page = new QWidget(central);
+        auto *pageLayout = new QVBoxLayout(page);
+        auto *scroll = new QScrollArea(page);
+        scroll->setWidgetResizable(true);
+        auto *content = new QWidget(scroll);
+        auto *layout = new QVBoxLayout(content);
+        layout->setAlignment(Qt::AlignTop);
+        const auto heading = [&](const QString &text) {
+            auto *label = new QLabel(text, content);
+            QFont font = label->font();
+            font.setBold(true);
+            label->setFont(font);
+            layout->addWidget(label);
+        };
+        const auto addButton = [&](const QString &text, const std::function<void()> &action) {
+            auto *button = new QPushButton(text, content);
+            button->setFocusPolicy(Qt::NoFocus);
+            connect(button, &QPushButton::clicked, this, action);
+            layout->addWidget(button);
+        };
+
+        heading(QStringLiteral("Library"));
+        m_settingsPath = new QLabel(content);
+        m_settingsPath->setWordWrap(true);
+        m_settingsPath->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        layout->addWidget(m_settingsPath);
+        auto *libraryButtons = new QHBoxLayout();
+        auto *changeFolder = new QPushButton(QStringLiteral("Change Folder..."), content);
+        changeFolder->setFocusPolicy(Qt::NoFocus);
+        connect(changeFolder, &QPushButton::clicked, this, &MainWindow::chooseLibrary);
+        libraryButtons->addWidget(changeFolder);
+        libraryButtons->addStretch(1);
+        layout->addLayout(libraryButtons);
+
+        heading(QStringLiteral("Storage"));
+        m_settingsStats = new QLabel(content);
+        layout->addWidget(m_settingsStats);
+
+        heading(QStringLiteral("Library options"));
+        m_settingsHidden = new QCheckBox(QStringLiteral("Show hidden folders"), content);
+        m_settingsHidden->setFocusPolicy(Qt::NoFocus);
+        connect(m_settingsHidden, &QCheckBox::toggled, this, &MainWindow::setShowHidden);
+        layout->addWidget(m_settingsHidden);
+        addButton(QStringLiteral("Backup Report (CSV)..."), [this] { writeBackupReport(); });
+
+        heading(QStringLiteral("Actions"));
+        addButton(QStringLiteral("Rescan Library"), [this] { rescan(); });
+        addButton(QStringLiteral("Rebuild Thumbnails"), [this] { rebuildThumbnails(); });
+        addButton(QStringLiteral("Find Duplicates"), [this] { m_tabs->setCurrentIndex(5); });
+
+        heading(QStringLiteral("Diagnostics"));
+        auto *configLabel = new QLabel(QStringLiteral("Config file: %1").arg(AppPaths::configFile()), content);
+        configLabel->setWordWrap(true);
+        configLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        layout->addWidget(configLabel);
+        m_settingsLogPath = new QLabel(content);
+        m_settingsLogPath->setWordWrap(true);
+        m_settingsLogPath->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        layout->addWidget(m_settingsLogPath);
+        m_settingsCopyLogButton = new QPushButton(QStringLiteral("Copy Diagnostic Log to Downloads"), content);
+        m_settingsCopyLogButton->setFocusPolicy(Qt::NoFocus);
+        connect(m_settingsCopyLogButton, &QPushButton::clicked, this, &MainWindow::copyLogToDownloads);
+        layout->addWidget(m_settingsCopyLogButton);
+
+        heading(QStringLiteral("About"));
+        layout->addWidget(new QLabel(QStringLiteral("Version 2.0.0"), content));
+        addButton(QStringLiteral("GitHub Repository"), [] {
+            QDesktopServices::openUrl(QUrl(QStringLiteral("https://github.com/Dirtbeanz/PortaGallery")));
+        });
+
+        scroll->setWidget(content);
+        pageLayout->addWidget(scroll);
+        m_pages->addWidget(page);
+    }
 
     setCentralWidget(central);
 
@@ -238,10 +351,10 @@ MainWindow::MainWindow(QWidget *parent)
     QAction *rescanAction = library->addAction(QStringLiteral("&Rescan"));
     rescanAction->setShortcut(QKeySequence(QStringLiteral("F5")));
     connect(rescanAction, &QAction::triggered, this, &MainWindow::rescan);
-    QAction *hidden = library->addAction(QStringLiteral("Show &Hidden Folders"));
-    hidden->setCheckable(true);
-    hidden->setChecked(m_config.showHiddenFolders);
-    connect(hidden, &QAction::toggled, this, &MainWindow::setShowHidden);
+    m_hiddenAction = library->addAction(QStringLiteral("Show &Hidden Folders"));
+    m_hiddenAction->setCheckable(true);
+    m_hiddenAction->setChecked(m_config.showHiddenFolders);
+    connect(m_hiddenAction, &QAction::toggled, this, &MainWindow::setShowHidden);
     library->addSeparator();
     QAction *quit = library->addAction(QStringLiteral("&Quit"));
     quit->setShortcut(QKeySequence(QStringLiteral("Ctrl+Q")));
@@ -280,13 +393,30 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_collectionList, &QListWidget::itemDoubleClicked, this, &MainWindow::onCollectionActivated);
     connect(m_model, &LibraryModel::photosChanged, this, &MainWindow::onPhotosChanged);
     connect(m_model, &LibraryModel::scanningChanged, this, &MainWindow::updateStatus);
+    connect(m_driveBanner, &QPushButton::clicked, this, &MainWindow::retryDrive);
+    connect(m_mapView, &MapView::photoActivated, this, &MainWindow::onMapPhotoActivated);
+    connect(m_mapRescanButton, &QPushButton::clicked, this, &MainWindow::scanMap);
+
+    m_driveTimer = new QTimer(this);
+    m_driveTimer->setInterval(2000);
+    connect(m_driveTimer, &QTimer::timeout, this, &MainWindow::onDriveTick);
+    m_driveTimer->start();
 
     applyZoom(m_zoom->value());
     reloadMetadata();
     updateGridHeader();
     updateStatus();
-    if (m_config.isConfigured)
-        m_model->loadCachedAndRescan(m_config.libraryPath, m_config.showHiddenFolders);
+    if (m_config.hasLibrary()) {
+        if (QFileInfo(m_config.libraryPath).isDir()) {
+            m_model->loadCachedAndRescan(m_config.libraryPath, m_config.showHiddenFolders);
+        } else {
+            m_diagnostics.log(QStringLiteral("DRIVE missing path=%1").arg(m_config.libraryPath));
+            m_diagnostics.log(QStringLiteral("SCAN skipped (library folder missing) library=%1").arg(m_config.libraryPath));
+            setDriveMissing(true);
+            m_model->loadCached(m_config.libraryPath);
+        }
+    }
+    refreshSettings();
 }
 
 MainWindow::~MainWindow()
@@ -295,6 +425,8 @@ MainWindow::~MainWindow()
         m_generation->store(false);
     if (m_duplicateGeneration)
         m_duplicateGeneration->store(false);
+    if (m_mapGeneration)
+        m_mapGeneration->store(false);
     // Delete the model before m_db so a running scan cannot touch a dead database.
     delete m_model;
     m_model = nullptr;
@@ -312,16 +444,28 @@ void MainWindow::chooseLibrary()
         QMessageBox::warning(this, QStringLiteral("PortaGallery"), m_config.lastError);
         return;
     }
+    m_diagnostics.log(QStringLiteral("LIBRARY path=%1").arg(dir));
+    m_driveMisses = 0;
+    setDriveMissing(false);
     rescan();
+    refreshSettings();
 }
 
 void MainWindow::setShowHidden(bool value)
 {
+    if (m_hiddenAction && m_hiddenAction->isChecked() != value) {
+        const QSignalBlocker blocker(m_hiddenAction);
+        m_hiddenAction->setChecked(value);
+    }
+    if (m_settingsHidden && m_settingsHidden->isChecked() != value) {
+        const QSignalBlocker blocker(m_settingsHidden);
+        m_settingsHidden->setChecked(value);
+    }
     if (!m_config.saveShowHiddenFolders(value)) {
         QMessageBox::warning(this, QStringLiteral("PortaGallery"), m_config.lastError);
         return;
     }
-    if (m_config.isConfigured)
+    if (m_config.hasLibrary())
         rescan();
 }
 
@@ -329,15 +473,23 @@ void MainWindow::rescan()
 {
     if (m_generation)
         m_generation->store(false);
+    if (!m_config.hasLibrary()) {
+        updateStatus();
+        return;
+    }
+    if (!QFileInfo(m_config.libraryPath).isDir()) {
+        m_diagnostics.log(QStringLiteral("SCAN skipped (library folder missing) library=%1").arg(m_config.libraryPath));
+        setDriveMissing(true);
+        updateStatus();
+        refreshSettings();
+        return;
+    }
+    setDriveMissing(false);
     m_generation = std::make_shared<std::atomic_bool>(true);
     m_thumbPool.clear();
     m_grid->clear();
     m_items.clear();
     m_displayed.clear();
-    if (!m_config.isConfigured) {
-        updateStatus();
-        return;
-    }
     m_model->rescan(m_config.libraryPath, m_config.showHiddenFolders);
 }
 
@@ -355,6 +507,11 @@ void MainWindow::reloadMetadata()
 void MainWindow::onPhotosChanged(const QVector<PhotoItem> &photos)
 {
     m_items = photos;
+    if (m_model->isScanning()) {
+        m_cacheCount = photos.size();
+    } else if (!m_driveMissing && !m_config.libraryPath.isEmpty()) {
+        m_diagnostics.recordScanSummary(m_config.libraryPath, photos.size(), m_cacheCount, 0);
+    }
     if (m_db.isOpen())
         LibraryModel::applyDateOverrides(m_items, m_db.dateOverrides());
     reloadMetadata();
@@ -367,6 +524,8 @@ void MainWindow::onPhotosChanged(const QVector<PhotoItem> &photos)
         refreshCollectionsList();
     } else if (page == 3) {
         refreshTrashList();
+    } else if (page == 6) {
+        refreshSettings();
     }
     updateStatus();
 }
@@ -472,9 +631,15 @@ void MainWindow::onTabChanged(int index)
     } else if (index == 4) {
         m_pages->setCurrentIndex(3);
         refreshTrashList();
-    } else {
+    } else if (index == 5) {
         m_pages->setCurrentIndex(4);
         scanDuplicates();
+    } else if (index == 6) {
+        m_pages->setCurrentIndex(5);
+        scanMap();
+    } else {
+        m_pages->setCurrentIndex(6);
+        refreshSettings();
     }
     updateStatus();
 }
@@ -1050,7 +1215,7 @@ void MainWindow::exportSelected()
 
 void MainWindow::writeBackupReport()
 {
-    if (!m_config.isConfigured) {
+    if (!m_config.hasLibrary()) {
         QMessageBox::information(this, QStringLiteral("Backup Report"),
                                  QStringLiteral("Choose a library folder first."));
         return;
@@ -1289,10 +1454,191 @@ void MainWindow::onItemDoubleClicked()
         rescan();
 }
 
+void MainWindow::onDriveTick()
+{
+    if (!m_config.hasLibrary()) {
+        m_driveMisses = 0;
+        return;
+    }
+    const bool present = QFileInfo(m_config.libraryPath).isDir();
+    if (present) {
+        m_driveMisses = 0;
+        if (m_driveMissing) {
+            m_diagnostics.log(QStringLiteral("DRIVE present path=%1").arg(m_config.libraryPath));
+            setDriveMissing(false);
+            rescan();
+        }
+    } else {
+        m_driveMisses++;
+        if (m_driveMisses >= 3 && !m_driveMissing) {
+            m_diagnostics.log(QStringLiteral("DRIVE missing path=%1").arg(m_config.libraryPath));
+            setDriveMissing(true);
+            refreshSettings();
+        }
+    }
+}
+
+void MainWindow::retryDrive()
+{
+    if (!m_config.hasLibrary())
+        return;
+    if (QFileInfo(m_config.libraryPath).isDir()) {
+        if (m_driveMissing)
+            m_diagnostics.log(QStringLiteral("DRIVE present path=%1").arg(m_config.libraryPath));
+        m_driveMisses = 0;
+        setDriveMissing(false);
+        rescan();
+    } else {
+        updateStatus();
+    }
+}
+
+void MainWindow::setDriveMissing(bool missing)
+{
+    m_driveMissing = missing;
+    m_driveBanner->setVisible(missing);
+    updateStatus();
+}
+
+void MainWindow::refreshSettings()
+{
+    if (!m_settingsPath)
+        return;
+    m_settingsPath->setText(m_config.libraryPath.isEmpty() ? QStringLiteral("Not set") : m_config.libraryPath);
+    int videos = 0;
+    for (const PhotoItem &item : m_items) {
+        if (item.isVideo)
+            videos++;
+    }
+    const int photos = m_items.size() - videos;
+    const int albums = Organize::buildAlbums(m_items).size();
+    const int trash = m_db.isOpen() ? m_db.trashItems().size() : 0;
+    m_settingsStats->setText(QStringLiteral("Photos: %1\nVideos: %2\nAlbums: %3\nFavorites: %4\nTrash: %5")
+                                 .arg(photos)
+                                 .arg(videos)
+                                 .arg(albums)
+                                 .arg(m_favorites.size())
+                                 .arg(trash));
+    {
+        const QSignalBlocker blocker(m_settingsHidden);
+        m_settingsHidden->setChecked(m_config.showHiddenFolders);
+    }
+    if (m_hiddenAction && m_hiddenAction->isChecked() != m_config.showHiddenFolders) {
+        const QSignalBlocker blocker(m_hiddenAction);
+        m_hiddenAction->setChecked(m_config.showHiddenFolders);
+    }
+    const QString logPath = m_diagnostics.logPath();
+    m_settingsLogPath->setText(logPath.isEmpty()
+                                   ? QStringLiteral("No log written yet for this session.")
+                                   : QStringLiteral("Diagnostic log: %1").arg(logPath));
+    m_settingsCopyLogButton->setEnabled(!logPath.isEmpty() && QFileInfo::exists(logPath));
+}
+
+void MainWindow::rebuildThumbnails()
+{
+    if (QMessageBox::question(this, QStringLiteral("Rebuild Thumbnails"),
+                              QStringLiteral("All cached previews are deleted and regenerated with the current version."))
+        != QMessageBox::Yes) {
+        return;
+    }
+    const QDir dir(AppPaths::thumbnailsDir());
+    int removed = 0;
+    const QFileInfoList files = dir.entryInfoList(QDir::Files);
+    for (const QFileInfo &file : files) {
+        if (QFile::remove(file.absoluteFilePath()))
+            removed++;
+    }
+    m_diagnostics.log(QStringLiteral("THUMBNAILS cleared=%1").arg(removed));
+    refreshGrid();
+    refreshSettings();
+    m_status->setText(removed == 1 ? QStringLiteral("Cleared 1 cached preview")
+                                   : QStringLiteral("Cleared %1 cached previews").arg(removed));
+}
+
+void MainWindow::copyLogToDownloads()
+{
+    const QString source = m_diagnostics.logPath();
+    if (source.isEmpty() || !QFileInfo::exists(source)) {
+        QMessageBox::information(this, QStringLiteral("Diagnostic Log"),
+                                 QStringLiteral("No log file yet."));
+        return;
+    }
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (dir.isEmpty())
+        dir = QStandardPaths::writableLocation(QStandardPaths::HomeLocation);
+    const auto copied = PhotoTransfer::exportFile(source, dir);
+    if (!copied) {
+        QMessageBox::warning(this, QStringLiteral("Diagnostic Log"),
+                             QStringLiteral("Could not copy the log file."));
+        return;
+    }
+    m_status->setText(QStringLiteral("Copied log to %1").arg(*copied));
+}
+
+void MainWindow::scanMap()
+{
+    if (m_mapGeneration)
+        m_mapGeneration->store(false);
+    m_mapGeneration = std::make_shared<std::atomic_bool>(true);
+    auto generation = m_mapGeneration;
+    m_mapView->setPoints({});
+    m_mapView->setVisible(false);
+    m_mapEmpty->setVisible(false);
+    m_mapRescanButton->setEnabled(false);
+    m_mapStatus->setText(QStringLiteral("Scanning photos for location..."));
+
+    QVector<PhotoItem> candidates;
+    for (const PhotoItem &item : m_items) {
+        if (!item.isVideo && Gps::isCandidate(item.path))
+            candidates.push_back(item);
+    }
+    QPointer<MainWindow> self(this);
+    m_workPool.start(new LambdaRunnable([self, generation, candidates] {
+        QVector<MapPhoto> points;
+        for (const PhotoItem &item : candidates) {
+            if (!generation->load())
+                return;
+            const auto geo = Gps::read(item.path);
+            if (geo)
+                points.push_back({item, geo->lat, geo->lon});
+        }
+        QMetaObject::invokeMethod(self, [self, generation, points] {
+            if (!self || !generation->load())
+                return;
+            self->m_mapRescanButton->setEnabled(true);
+            self->m_mapView->setPoints(points);
+            self->m_mapView->setVisible(!points.isEmpty());
+            self->m_mapEmpty->setVisible(points.isEmpty());
+            self->m_mapStatus->setText(
+                points.isEmpty()
+                    ? QString()
+                    : (points.size() == 1 ? QStringLiteral("1 photo with location data")
+                                          : QStringLiteral("%1 photos with location data").arg(points.size())));
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void MainWindow::onMapPhotoActivated(const QString &path)
+{
+    for (int i = 0; i < m_items.size(); i++) {
+        if (m_items[i].path != path)
+            continue;
+        ViewerDialog viewer(m_items, i, m_config.libraryPath, &m_db, this);
+        viewer.exec();
+        if (viewer.changed())
+            rescan();
+        return;
+    }
+}
+
 void MainWindow::updateStatus()
 {
-    if (!m_config.isConfigured) {
+    if (!m_config.hasLibrary()) {
         m_status->setText(QStringLiteral("No library set. Use Library > Choose Folder..."));
+        return;
+    }
+    if (m_driveMissing) {
+        m_status->setText(QStringLiteral("Library folder not found: %1").arg(m_config.libraryPath));
         return;
     }
     if (m_model && m_model->isScanning()) {
