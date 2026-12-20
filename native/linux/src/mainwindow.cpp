@@ -3,6 +3,9 @@
 #include "apppaths.h"
 #include "duplicates.h"
 #include "librarymodel.h"
+#include "mediatypes.h"
+#include "report.h"
+#include "transfer.h"
 #include "libraryops.h"
 #include "organize.h"
 #include "thumbnails.h"
@@ -30,6 +33,7 @@
 #include <QRunnable>
 #include <QSlider>
 #include <QStackedWidget>
+#include <QStandardPaths>
 #include <QStatusBar>
 #include <QTabBar>
 #include <QVBoxLayout>
@@ -59,7 +63,9 @@ QString sizeLabel(qint64 bytes)
         return QStringLiteral("%1 B").arg(bytes);
     if (bytes < 1024 * 1024)
         return QStringLiteral("%1 KB").arg(bytes / 1024.0, 0, 'f', 1);
-    return QStringLiteral("%1 MB").arg(bytes / (1024.0 * 1024.0), 0, 'f', 1);
+    if (bytes < 1024LL * 1024 * 1024)
+        return QStringLiteral("%1 MB").arg(bytes / (1024.0 * 1024.0), 0, 'f', 1);
+    return QStringLiteral("%1 GB").arg(bytes / (1024.0 * 1024.0 * 1024.0), 0, 'f', 1);
 }
 
 QString duplicateGroupStatus(int groups)
@@ -99,7 +105,7 @@ MainWindow::MainWindow(QWidget *parent)
     setWindowTitle(QStringLiteral("PortaGallery"));
     resize(1100, 750);
     m_thumbPool.setMaxThreadCount(3);
-    m_duplicatesPool.setMaxThreadCount(1);
+    m_workPool.setMaxThreadCount(1);
 
     m_config.load();
     if (!m_db.open(AppPaths::databaseFile()))
@@ -241,6 +247,18 @@ MainWindow::MainWindow(QWidget *parent)
     quit->setShortcut(QKeySequence(QStringLiteral("Ctrl+Q")));
     connect(quit, &QAction::triggered, this, &QWidget::close);
 
+    QMenu *photos = menuBar()->addMenu(QStringLiteral("&Photos"));
+    QAction *import = photos->addAction(QStringLiteral("&Import Photos..."));
+    import->setShortcut(QKeySequence(QStringLiteral("Ctrl+I")));
+    connect(import, &QAction::triggered, this, &MainWindow::importPhotos);
+    QAction *exportAction = photos->addAction(QStringLiteral("&Export Selected..."));
+    exportAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+E")));
+    connect(exportAction, &QAction::triggered, this, &MainWindow::exportSelected);
+    photos->addSeparator();
+    QAction *report = photos->addAction(QStringLiteral("Backup &Report (CSV)..."));
+    report->setShortcut(QKeySequence(QStringLiteral("Ctrl+B")));
+    connect(report, &QAction::triggered, this, &MainWindow::writeBackupReport);
+
     connect(m_zoom, &QSlider::valueChanged, this, &MainWindow::applyZoom);
     connect(m_tabs, &QTabBar::currentChanged, this, &MainWindow::onTabChanged);
     connect(m_grid, &QListWidget::itemDoubleClicked,
@@ -281,7 +299,7 @@ MainWindow::~MainWindow()
     delete m_model;
     m_model = nullptr;
     m_thumbPool.waitForDone();
-    m_duplicatesPool.waitForDone();
+    m_workPool.waitForDone();
 }
 
 void MainWindow::chooseLibrary()
@@ -835,7 +853,7 @@ void MainWindow::scanDuplicates()
             self->m_duplicatesStatus->setText(duplicateGroupStatus(groups.size()));
         }, Qt::QueuedConnection);
     };
-    m_duplicatesPool.start(new LambdaRunnable(work));
+    m_workPool.start(new LambdaRunnable(work));
 }
 
 void MainWindow::populateDuplicatesList()
@@ -921,6 +939,151 @@ void MainWindow::trashSelectedDuplicates()
     m_duplicatesStatus->setText(duplicateGroupStatus(remaining.size()));
     m_status->setText(QStringLiteral("Moved %1 to the trash").arg(photoCountLabel(trashed)));
     rescan();
+}
+
+void MainWindow::importPhotos()
+{
+    if (!m_config.isConfigured) {
+        QMessageBox::information(this, QStringLiteral("Import Photos"),
+                                 QStringLiteral("Choose a library folder first."));
+        return;
+    }
+    QStringList patterns;
+    for (const QString &ext : MediaTypes::imageExtensions())
+        patterns << QStringLiteral("*.%1").arg(ext);
+    for (const QString &ext : MediaTypes::videoExtensions())
+        patterns << QStringLiteral("*.%1").arg(ext);
+    patterns.sort();
+    const QString filter = QStringLiteral("Photos and videos (%1);;All files (*)").arg(patterns.join(QLatin1Char(' ')));
+    const QStringList files = QFileDialog::getOpenFileNames(
+        this, QStringLiteral("Import Photos"),
+        QStandardPaths::writableLocation(QStandardPaths::PicturesLocation), filter);
+    if (files.isEmpty())
+        return;
+
+    QStringList labels;
+    QStringList albumPaths;
+    labels << QStringLiteral("Photos (root)");
+    albumPaths << QString();
+    for (const Album &album : Organize::buildAlbums(m_items)) {
+        if (album.path.isEmpty())
+            continue;
+        labels << album.path;
+        albumPaths << album.path;
+    }
+    labels << QStringLiteral("New Album...");
+    albumPaths << QString();
+    bool ok = false;
+    const QString choice = QInputDialog::getItem(this, QStringLiteral("Import to Album"),
+                                                 QStringLiteral("Album:"), labels, 0, false, &ok);
+    if (!ok)
+        return;
+    QString subFolder = albumPaths.value(labels.indexOf(choice));
+    if (choice == labels.last()) {
+        subFolder = QInputDialog::getText(this, QStringLiteral("New Album"),
+                                          QStringLiteral("Album name:"), QLineEdit::Normal,
+                                          QString(), &ok).trimmed();
+        if (!ok || subFolder.isEmpty())
+            return;
+    }
+
+    const QString libraryRoot = m_config.libraryPath;
+    QPointer<MainWindow> self(this);
+    m_workPool.start(new LambdaRunnable([self, libraryRoot, subFolder, files] {
+        int imported = 0;
+        for (const QString &file : files) {
+            if (!MediaTypes::isSupported(file))
+                continue;
+            if (PhotoTransfer::importFile(libraryRoot, file, subFolder))
+                imported++;
+        }
+        QMetaObject::invokeMethod(self, [self, imported] {
+            if (!self)
+                return;
+            self->rescan();
+            if (imported == 0) {
+                QMessageBox::information(self, QStringLiteral("Import Photos"),
+                                         QStringLiteral("No supported files were imported."));
+            } else {
+                self->m_status->setText(imported == 1 ? QStringLiteral("Imported 1 file")
+                                                       : QStringLiteral("Imported %1 files").arg(imported));
+            }
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void MainWindow::exportSelected()
+{
+    const QStringList paths = selectedPhotoPaths();
+    if (paths.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("Export Selected"),
+                                 QStringLiteral("Select one or more photos first."));
+        return;
+    }
+    QString startDir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (startDir.isEmpty())
+        startDir = QStandardPaths::writableLocation(QStandardPaths::HomeLocation);
+    const QString dir = QFileDialog::getExistingDirectory(this, QStringLiteral("Export to folder"), startDir);
+    if (dir.isEmpty())
+        return;
+    QPointer<MainWindow> self(this);
+    m_workPool.start(new LambdaRunnable([self, dir, paths] {
+        int exported = 0;
+        for (const QString &path : paths) {
+            if (PhotoTransfer::exportFile(path, dir))
+                exported++;
+        }
+        QMetaObject::invokeMethod(self, [self, dir, exported] {
+            if (!self)
+                return;
+            if (exported == 0) {
+                QMessageBox::warning(self, QStringLiteral("Export Selected"),
+                                     QStringLiteral("No files were exported."));
+            } else {
+                self->m_status->setText(exported == 1
+                                            ? QStringLiteral("Exported 1 file to %1").arg(dir)
+                                            : QStringLiteral("Exported %1 files to %2").arg(exported).arg(dir));
+            }
+        }, Qt::QueuedConnection);
+    }));
+}
+
+void MainWindow::writeBackupReport()
+{
+    if (!m_config.isConfigured) {
+        QMessageBox::information(this, QStringLiteral("Backup Report"),
+                                 QStringLiteral("Choose a library folder first."));
+        return;
+    }
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (dir.isEmpty())
+        dir = QStandardPaths::writableLocation(QStandardPaths::HomeLocation);
+    const QString target = QDir(dir).filePath(QStringLiteral("portagallery_report.csv"));
+    const QVector<PhotoItem> photos = m_items;
+    QPointer<MainWindow> self(this);
+    m_workPool.start(new LambdaRunnable([self, photos, target] {
+        const auto written = BackupReport::write(photos, target);
+        const BackupReport::Summary summary = BackupReport::summary(photos);
+        QMetaObject::invokeMethod(self, [self, written, summary] {
+            if (!self)
+                return;
+            if (!written) {
+                QMessageBox::warning(self, QStringLiteral("Backup Report"),
+                                     QStringLiteral("Could not save the report."));
+                return;
+            }
+            QStringList albumLines;
+            for (int i = 0; i < qMin(12, summary.albums.size()); i++)
+                albumLines << QStringLiteral("%1: %2").arg(summary.albums[i].first).arg(summary.albums[i].second);
+            const QString message = QStringLiteral("Total items: %1\nPhotos: %2   Videos: %3\nTotal size: %4\nAlbums:\n%5\nCSV saved to:\n%6")
+                                        .arg(summary.total)
+                                        .arg(summary.photos)
+                                        .arg(summary.videos)
+                                        .arg(sizeLabel(summary.totalBytes), albumLines.join(QLatin1Char('\n')), *written);
+            QMessageBox::information(self, QStringLiteral("Backup Report"), message);
+            self->m_status->setText(QStringLiteral("Backup report saved"));
+        }, Qt::QueuedConnection);
+    }));
 }
 
 void MainWindow::refreshAlbumsList()

@@ -31,12 +31,16 @@ add_library(portagallery_core STATIC
     src/organize.cpp
     src/photoinfo.h
     src/photoinfo.cpp
+    src/report.h
+    src/report.cpp
     src/viewerstate.h
     src/viewerstate.cpp
     src/scanner.h
     src/scanner.cpp
     src/thumbnails.h
     src/thumbnails.cpp
+    src/transfer.h
+    src/transfer.cpp
 )
 target_include_directories(portagallery_core PUBLIC src)
 target_link_libraries(portagallery_core PUBLIC Qt6::Core Qt6::Gui Qt6::Concurrent PkgConfig::SQLITE3)
@@ -70,6 +74,8 @@ add_qt_test(tst_librarymodel)
 add_qt_test(tst_libraryops)
 add_qt_test(tst_organize)
 add_qt_test(tst_photoinfo)
+add_qt_test(tst_report)
 add_qt_test(tst_scanner)
 add_qt_test(tst_thumbnails)
+add_qt_test(tst_transfer)
 add_qt_test(tst_viewerstate)

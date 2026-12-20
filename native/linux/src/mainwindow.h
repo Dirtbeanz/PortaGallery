@@ -56,6 +56,9 @@ private slots:
     void scanDuplicates();
     void updateDuplicateSelection();
     void trashSelectedDuplicates();
+    void importPhotos();
+    void exportSelected();
+    void writeBackupReport();
 
 private:
     void showGrid(const QVector<PhotoItem> &photos);
@@ -108,7 +111,7 @@ private:
     qint64 m_collectionId = -1;
     QString m_collectionName;
     QThreadPool m_thumbPool;
-    QThreadPool m_duplicatesPool;
+    QThreadPool m_workPool;
     std::shared_ptr<std::atomic_bool> m_generation;
     std::shared_ptr<std::atomic_bool> m_duplicateGeneration;
     QVector<QVector<PhotoItem>> m_duplicateGroups;

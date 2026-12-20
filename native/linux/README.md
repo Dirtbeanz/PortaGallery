@@ -15,12 +15,15 @@ screen (restore and empty). Photos can be searched by name, tags, and comments.
 Selected photos can be favorited, moved to an album, or moved to the trash.
 Albums can be renamed, dissolved into the root, or deleted to the trash.
 A Duplicates tab finds files with the same size and the same first and last
-64 KB, and moves selected copies to the trash. Double-click opens the viewer: previous/next, zoom and pan, keyboard
+64 KB, and moves selected copies to the trash. The Photos menu imports files
+to the root or an album (stamping the capture date), exports selected photos
+with unique names, and writes a CSV backup report to Downloads. Double-click
+opens the viewer: previous/next, zoom and pan, keyboard
 shortcuts, JPEG EXIF info panel, rotation, favorite, date edit with clear, tags
 and comment editor, and trash.
 
-Not yet on Linux: HEIC/video dates, import/export, map, video playback,
-AppImage.
+Not yet on Linux: HEIC/video dates, settings, diagnostic log, drive banner,
+map, video playback, AppImage.
 
 ## Build and test
 
