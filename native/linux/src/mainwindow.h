@@ -3,6 +3,7 @@
 #include "configstore.h"
 #include "database.h"
 #include "diagnostics.h"
+#include "gridlayout.h"
 #include "mapview.h"
 #include "scanner.h"
 
@@ -13,6 +14,7 @@
 #include <memory>
 
 class LibraryModel;
+class PhotoGridWidget;
 class QAction;
 class QCheckBox;
 class QLabel;
@@ -39,7 +41,7 @@ private slots:
     void setShowHidden(bool value);
     void rescan();
     void onPhotosChanged(const QVector<PhotoItem> &photos);
-    void onItemDoubleClicked();
+    void onGridPhotoActivated(int index);
     void onTabChanged(int index);
     void onContextAction();
     void onBack();
@@ -73,7 +75,7 @@ private slots:
     void onMapPhotoActivated(const QString &path);
 
 private:
-    void showGrid(const QVector<PhotoItem> &photos);
+    void showGrid(const QVector<DateSection> &sections);
     void refreshGrid();
     void reloadMetadata();
     void returnToAlbums();
@@ -83,6 +85,8 @@ private:
     void refreshTrashList();
     void populateDuplicatesList();
     void setDriveMissing(bool missing);
+    void selectSortMode(const SortMode &mode);
+    void updateSortButton();
     void openAlbum(const QString &path);
     void openCollection(qint64 id, const QString &name);
     void addSelectedToCollection();
@@ -99,7 +103,7 @@ private:
     LibraryModel *m_model = nullptr;
     QTabBar *m_tabs = nullptr;
     QStackedWidget *m_pages = nullptr;
-    QListWidget *m_grid = nullptr;
+    PhotoGridWidget *m_grid = nullptr;
     QLabel *m_status = nullptr;
     QSlider *m_zoom = nullptr;
     QPushButton *m_backButton = nullptr;
@@ -113,6 +117,7 @@ private:
     QPushButton *m_albumDissolveButton = nullptr;
     QPushButton *m_albumDeleteButton = nullptr;
     QPushButton *m_driveBanner = nullptr;
+    QPushButton *m_sortButton = nullptr;
     QPushButton *m_duplicatesTrashButton = nullptr;
     QPushButton *m_duplicatesRescanButton = nullptr;
     QLabel *m_duplicatesStatus = nullptr;
@@ -143,6 +148,9 @@ private:
     std::shared_ptr<std::atomic_bool> m_mapGeneration;
     QVector<QVector<PhotoItem>> m_duplicateGroups;
     QSet<QString> m_duplicateSelected;
+    SortMode m_sortMode;
+    QMap<QString, int> m_rotations;
+    int m_gridGroupLevel = -1;
     bool m_duplicateScanning = false;
     bool m_driveMissing = false;
     int m_driveMisses = 0;

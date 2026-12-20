@@ -3,16 +3,19 @@
 #include "apppaths.h"
 #include "duplicates.h"
 #include "gps.h"
+#include "gridlayout.h"
 #include "librarymodel.h"
 #include "mediatypes.h"
 #include "report.h"
 #include "transfer.h"
 #include "libraryops.h"
 #include "organize.h"
+#include "photogridview.h"
 #include "thumbnails.h"
 #include "viewerwidget.h"
 
 #include <QAction>
+#include <QActionGroup>
 #include <QCheckBox>
 #include <QColor>
 #include <QDateTime>
@@ -22,12 +25,12 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QHBoxLayout>
-#include <QIcon>
 #include <QImage>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPixmap>
@@ -48,7 +51,6 @@
 #include <functional>
 
 namespace {
-const int kZoomSizes[4] = {80, 110, 160, 240};
 
 class LambdaRunnable : public QRunnable {
 public:
@@ -183,25 +185,36 @@ MainWindow::MainWindow(QWidget *parent)
     }
     gridLayout->addLayout(tools);
 
-    m_grid = new QListWidget(gridPage);
-    m_grid->setViewMode(QListView::IconMode);
-    m_grid->setResizeMode(QListView::Adjust);
-    m_grid->setMovement(QListView::Static);
-    m_grid->setUniformItemSizes(false);
-    m_grid->setWordWrap(true);
-    m_grid->setSpacing(6);
-    m_grid->setIconSize(QSize(160, 160));
-    m_grid->setGridSize(QSize(184, 204));
-    m_grid->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_grid = new PhotoGridWidget(gridPage);
     gridLayout->addWidget(m_grid, 1);
 
     auto *zoomRow = new QWidget(gridPage);
     auto *zoomLayout = new QHBoxLayout(zoomRow);
     zoomLayout->setContentsMargins(8, 4, 8, 4);
+    m_sortButton = new QPushButton(zoomRow);
+    m_sortButton->setFocusPolicy(Qt::NoFocus);
+    auto *sortMenu = new QMenu(m_sortButton);
+    auto *sortGroup = new QActionGroup(sortMenu);
+    sortGroup->setExclusive(true);
+    for (SortField field : {SortField::Name, SortField::DateModified, SortField::DateTaken,
+                            SortField::Size}) {
+        for (SortOrder order : {SortOrder::Ascending, SortOrder::Descending}) {
+            const SortMode mode{field, order};
+            QAction *action = sortMenu->addAction(mode.label());
+            action->setCheckable(true);
+            action->setChecked(mode == m_sortMode);
+            sortGroup->addAction(action);
+            connect(action, &QAction::triggered, this, [this, mode] { selectSortMode(mode); });
+        }
+    }
+    m_sortButton->setMenu(sortMenu);
+    updateSortButton();
+    zoomLayout->addWidget(m_sortButton);
+    zoomLayout->addSpacing(12);
     zoomLayout->addWidget(new QLabel(QStringLiteral("Zoom"), zoomRow));
     m_zoom = new QSlider(Qt::Horizontal, zoomRow);
-    m_zoom->setRange(0, 3);
-    m_zoom->setValue(2);
+    m_zoom->setRange(ZoomLevels::Min, ZoomLevels::Max);
+    m_zoom->setValue(ZoomLevels::Default);
     m_zoom->setMaximumWidth(180);
     zoomLayout->addWidget(m_zoom);
     zoomLayout->addStretch(1);
@@ -374,12 +387,11 @@ MainWindow::MainWindow(QWidget *parent)
 
     connect(m_zoom, &QSlider::valueChanged, this, &MainWindow::applyZoom);
     connect(m_tabs, &QTabBar::currentChanged, this, &MainWindow::onTabChanged);
-    connect(m_grid, &QListWidget::itemDoubleClicked,
-            this, &MainWindow::onItemDoubleClicked);
+    connect(m_grid, &PhotoGridWidget::photoActivated, this, &MainWindow::onGridPhotoActivated);
     connect(m_backButton, &QPushButton::clicked, this, &MainWindow::onBack);
     connect(m_contextAction, &QPushButton::clicked, this, &MainWindow::onContextAction);
     connect(m_searchEdit, &QLineEdit::textChanged, this, &MainWindow::onSearchChanged);
-    connect(m_grid, &QListWidget::itemSelectionChanged, this, &MainWindow::onSelectionChanged);
+    connect(m_grid, &PhotoGridWidget::selectionChanged, this, &MainWindow::onSelectionChanged);
     connect(m_favoriteSelectedButton, &QPushButton::clicked, this, &MainWindow::favoriteSelected);
     connect(m_moveSelectedButton, &QPushButton::clicked, this, &MainWindow::moveSelectedToAlbum);
     connect(m_trashSelectedButton, &QPushButton::clicked, this, &MainWindow::trashSelected);
@@ -497,11 +509,13 @@ void MainWindow::reloadMetadata()
 {
     m_favorites.clear();
     m_notes.clear();
+    m_rotations.clear();
     if (!m_db.isOpen())
         return;
     for (const QString &path : m_db.favoritePaths())
         m_favorites.insert(path);
     m_notes = m_db.allNotes();
+    m_rotations = m_db.rotationOverrides();
 }
 
 void MainWindow::onPhotosChanged(const QVector<PhotoItem> &photos)
@@ -532,16 +546,27 @@ void MainWindow::onPhotosChanged(const QVector<PhotoItem> &photos)
 
 void MainWindow::refreshGrid()
 {
+    QVector<PhotoItem> base;
     if (m_gridMode == GridMode::All) {
-        showGrid(Organize::searchPhotos(m_items, m_notes, m_searchEdit->text()));
+        base = Organize::searchPhotos(m_items, m_notes, m_searchEdit->text());
     } else if (m_gridMode == GridMode::Album) {
-        showGrid(Organize::albumPhotos(m_items, m_albumPath));
+        base = Organize::albumPhotos(m_items, m_albumPath);
     } else if (m_gridMode == GridMode::Collection) {
         const QStringList paths = m_db.isOpen() ? m_db.virtualAlbumItems(m_collectionId) : QStringList();
-        showGrid(Organize::collectionPhotos(m_items, paths));
+        base = Organize::collectionPhotos(m_items, paths);
     } else {
-        showGrid(Organize::favoritePhotos(m_items, m_favorites));
+        base = Organize::favoritePhotos(m_items, m_favorites);
     }
+    const QVector<PhotoItem> sorted = PhotoSorter::sort(base, m_sortMode);
+    QVector<DateSection> sections;
+    if (m_gridMode == GridMode::Favorites) {
+        if (!sorted.isEmpty())
+            sections.push_back({QStringLiteral("Favorites"), sorted});
+    } else {
+        sections = DateGrouper::buildSections(sorted, m_sortMode, m_zoom->value());
+    }
+    showGrid(sections);
+    m_gridGroupLevel = DateGrouper::groupLevel(m_zoom->value());
 }
 
 void MainWindow::onSearchChanged(const QString &)
@@ -577,29 +602,17 @@ void MainWindow::returnToAlbums()
     rescan();
 }
 
-void MainWindow::showGrid(const QVector<PhotoItem> &photos)
+void MainWindow::showGrid(const QVector<DateSection> &sections)
 {
     if (m_generation)
         m_generation->store(false);
     m_generation = std::make_shared<std::atomic_bool>(true);
     m_thumbPool.clear();
-    m_displayed = photos;
-
-    m_grid->setUpdatesEnabled(false);
-    m_grid->clear();
-    QPixmap placeholder(160, 160);
-    placeholder.fill(QColor(60, 60, 66));
-    for (int i = 0; i < m_displayed.size(); i++) {
-        auto *listItem = new QListWidgetItem(m_displayed[i].name);
-        listItem->setIcon(QIcon(placeholder));
-        listItem->setData(Qt::UserRole, i);
-        listItem->setToolTip(m_displayed[i].isVideo
-                                 ? QStringLiteral("Video · %1").arg(m_displayed[i].path)
-                                 : m_displayed[i].path);
-        listItem->setTextAlignment(Qt::AlignHCenter | Qt::AlignTop);
-        m_grid->addItem(listItem);
-    }
-    m_grid->setUpdatesEnabled(true);
+    m_displayed.clear();
+    for (const DateSection &section : sections)
+        m_displayed += section.photos;
+    m_grid->setZoomLevel(m_zoom->value());
+    m_grid->setContent(sections, m_rotations);
     updateStatus();
     scheduleThumbnails();
 }
@@ -736,13 +749,7 @@ void MainWindow::onContextAction()
 
 QStringList MainWindow::selectedPhotoPaths() const
 {
-    QStringList paths;
-    for (QListWidgetItem *item : m_grid->selectedItems()) {
-        const int index = item->data(Qt::UserRole).toInt();
-        if (index >= 0 && index < m_displayed.size())
-            paths << m_displayed[index].path;
-    }
-    return paths;
+    return m_grid ? m_grid->selectedPaths() : QStringList();
 }
 
 void MainWindow::addSelectedToCollection()
@@ -1405,28 +1412,22 @@ void MainWindow::scheduleThumbnails()
     const QString cacheDir = AppPaths::thumbnailsDir();
     ThumbnailCache cache(cacheDir);
     QPointer<MainWindow> self(this);
-    const int zoomSize = kZoomSizes[qBound(0, m_zoom->value(), 3)];
 
     for (int i = 0; i < m_displayed.size(); i++) {
         const PhotoItem item = m_displayed[i];
-        auto work = [self, generation, item, cache, i, zoomSize] {
+        auto work = [self, generation, item, cache] {
             if (!generation->load())
                 return;
             const QString path = cache.get(item);
             if (path.isEmpty() || !generation->load())
                 return;
-            QImage image(path);
-            if (image.isNull())
+            const QImage image(path);
+            if (image.isNull() || !self)
                 return;
-            const QImage scaled = image.scaled(zoomSize, zoomSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-            const QPixmap pixmap = QPixmap::fromImage(scaled);
-            if (!self)
-                return;
-            QMetaObject::invokeMethod(self, [self, generation, i, pixmap, path] {
+            QMetaObject::invokeMethod(self, [self, generation, item, image] {
                 if (!self || !generation->load())
                     return;
-                if (auto *row = self->m_grid->item(i))
-                    row->setIcon(QIcon(pixmap));
+                self->m_grid->setThumbnail(item.path, QPixmap::fromImage(image));
             }, Qt::QueuedConnection);
         };
         m_thumbPool.start(new LambdaRunnable(work));
@@ -1435,17 +1436,31 @@ void MainWindow::scheduleThumbnails()
 
 void MainWindow::applyZoom(int level)
 {
-    const int size = kZoomSizes[qBound(0, level, 3)];
-    m_grid->setIconSize(QSize(size, size));
-    m_grid->setGridSize(QSize(size + 24, size + 44));
+    if (m_gridMode != GridMode::Favorites &&
+        DateGrouper::groupLevel(level) != m_gridGroupLevel) {
+        refreshGrid();
+        return;
+    }
+    m_grid->setZoomLevel(level);
 }
 
-void MainWindow::onItemDoubleClicked()
+void MainWindow::selectSortMode(const SortMode &mode)
 {
-    auto *row = m_grid->currentItem();
-    if (!row)
+    if (mode == m_sortMode)
         return;
-    const int index = row->data(Qt::UserRole).toInt();
+    m_sortMode = mode;
+    updateSortButton();
+    refreshGrid();
+}
+
+void MainWindow::updateSortButton()
+{
+    if (m_sortButton)
+        m_sortButton->setText(QStringLiteral("Sort: %1").arg(m_sortMode.label()));
+}
+
+void MainWindow::onGridPhotoActivated(int index)
+{
     if (index < 0 || index >= m_displayed.size())
         return;
     ViewerDialog viewer(m_displayed, index, m_config.libraryPath, &m_db, this);

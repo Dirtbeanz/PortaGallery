@@ -25,6 +25,8 @@ add_library(portagallery_core STATIC
     src/exif.cpp
     src/gps.h
     src/gps.cpp
+    src/gridlayout.h
+    src/gridlayout.cpp
     src/librarymodel.h
     src/librarymodel.cpp
     src/libraryops.h
@@ -57,6 +59,8 @@ qt_add_executable(portagallery
     src/mainwindow.cpp
     src/mapview.h
     src/mapview.cpp
+    src/photogridview.h
+    src/photogridview.cpp
     src/viewerwidget.h
     src/viewerwidget.cpp
 )
@@ -80,6 +84,7 @@ add_qt_test(tst_diagnostics)
 add_qt_test(tst_duplicates)
 add_qt_test(tst_exif)
 add_qt_test(tst_gps)
+add_qt_test(tst_gridlayout)
 add_qt_test(tst_librarymodel)
 add_qt_test(tst_libraryops)
 add_qt_test(tst_mapprojection)
