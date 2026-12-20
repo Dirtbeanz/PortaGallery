@@ -25,8 +25,11 @@ QByteArray readPrefix(const QString &path, qint64 maxBytes);
 bool isJpeg(const QByteArray &bytes);
 bool isHeic(const QByteArray &bytes);
 
-/** Capture date in Unix milliseconds, or nullopt. Order: Original, Digitized, DateTime. */
+/** JPEG EXIF or HEIC/HEIF capture date in Unix milliseconds, or nullopt.
+ *  Order: Original, Digitized, DateTime. */
 std::optional<qint64> readDateTaken(const QString &path);
+/** Capture date from a HEIC/HEIF container's Exif item, or nullopt. */
+std::optional<qint64> readHeicDate(const QString &path);
 std::optional<qint64> parseJpegDate(const QByteArray &header);
 std::optional<qint64> parseTiffDate(const QByteArray &data, int tiff);
 

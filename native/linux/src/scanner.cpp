@@ -2,6 +2,7 @@
 
 #include "exif.h"
 #include "mediatypes.h"
+#include "videodate.h"
 
 #include <QDir>
 #include <QFile>
@@ -45,7 +46,9 @@ QVector<PhotoItem> Scanner::scan(const QString &rootPath) const
             item.sizeBytes = fi.size();
             item.modifiedAtMs = fi.lastModified().toMSecsSinceEpoch();
             item.isVideo = MediaTypes::isVideoPath(name);
-            if (!item.isVideo) {
+            if (item.isVideo) {
+                item.dateTakenMs = VideoDate::readDateTaken(item.path);
+            } else {
                 item.dateTakenMs = Exif::readDateTaken(item.path);
                 const Dimensions dims = Exif::readDimensions(item.path);
                 if (dims.isValid())

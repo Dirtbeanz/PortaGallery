@@ -7,8 +7,9 @@ Wayland session, and X11 otherwise.
 Current state: Linux milestone in progress. The engine is in place with Qt tests:
 app data paths, `config.json`, SQLite v9 database (same schema as Flutter and
 Android), folder scanner, JPEG EXIF date/orientation/dimensions/embedded
-thumbnail readers, and thumbnail cache. At startup the window loads the saved
-photo list from SQLite and shows it in the grid, then rescans in the background
+thumbnail readers, HEIC and MP4/MOV video date readers, and thumbnail cache.
+At startup the window loads the saved photo list from SQLite and shows it in
+the grid, then rescans in the background
 and updates the grid. The window picks a library folder, shows a justified
 photo grid with true aspect ratios, zoom-aware date groups, sort modes,
 hidden-folder toggle, and rescan. Tabs add folder albums, virtual collections
@@ -29,8 +30,7 @@ opens the viewer: previous/next, zoom and pan, keyboard
 shortcuts, JPEG EXIF info panel, rotation, favorite, date edit with clear, tags
 and comment editor, and trash.
 
-Not yet on Linux: HEIC/video dates, video playback, open with system player,
-AppImage.
+Not yet on Linux: video playback, open with system player, AppImage.
 
 ## Build and test
 

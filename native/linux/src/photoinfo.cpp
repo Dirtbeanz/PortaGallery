@@ -1,6 +1,8 @@
 #include "photoinfo.h"
 
 #include "exif.h"
+#include "mediatypes.h"
+#include "videodate.h"
 
 #include <QPair>
 #include <QVector>
@@ -193,9 +195,18 @@ namespace PhotoInfo {
 PhotoMetadata read(const QString &path)
 {
     PhotoMetadata meta;
-    const QByteArray header = Exif::readPrefix(path, 262144);
-    if (header.isEmpty() || !Exif::isJpeg(header))
+    if (MediaTypes::isVideoPath(path)) {
+        meta.dateTakenMs = VideoDate::readDateTaken(path);
         return meta;
+    }
+    const QByteArray header = Exif::readPrefix(path, 262144);
+    if (header.isEmpty())
+        return meta;
+    if (!Exif::isJpeg(header)) {
+        if (Exif::isHeic(header))
+            meta.dateTakenMs = Exif::readHeicDate(path);
+        return meta;
+    }
 
     const Dimensions dims = Exif::readDimensions(path);
     meta.width = dims.width;

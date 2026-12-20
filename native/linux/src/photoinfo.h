@@ -18,7 +18,8 @@ struct PhotoMetadata {
     std::optional<double> gpsLongitude;
 };
 
-/** Reads JPEG EXIF details: make, model, ISO, aperture, shutter, focal, GPS. */
+/** Reads JPEG EXIF details (make, model, ISO, aperture, shutter, focal, GPS)
+ *  and capture dates from JPEG, HEIC and MP4/MOV video files. */
 namespace PhotoInfo {
 PhotoMetadata read(const QString &path);
 }

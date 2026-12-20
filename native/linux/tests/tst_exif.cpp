@@ -14,6 +14,8 @@ private slots:
     void readsOrientationAndSwapsDimensions();
     void readsEmbeddedThumbnail();
     void rejectsInvalidDates();
+    void readsHeicDate();
+    void rejectsBadHeicDates();
 };
 
 static qint64 localMs(int y, int mo, int d, int h, int mi, int s)
@@ -92,6 +94,42 @@ void TestExif::rejectsInvalidDates()
     const QString plain = writeBytes(temp.path(), "plain.jpg", TestData::solidJpeg(50, 50));
     QVERIFY(!Exif::readDateTaken(plain).has_value());
     QCOMPARE(Exif::readOrientation(plain), 1);
+}
+
+void TestExif::readsHeicDate()
+{
+    QTemporaryDir temp;
+    const QByteArray heic = TestData::heicWithExifDate("2019:07:04 12:34:56");
+    const QString path = writeBytes(temp.path(), "photo.heic", heic);
+    QVERIFY(Exif::isHeic(heic));
+    QCOMPARE(Exif::readHeicDate(path).value_or(0), localMs(2019, 7, 4, 12, 34, 56));
+    QCOMPARE(Exif::readDateTaken(path).value_or(0), localMs(2019, 7, 4, 12, 34, 56));
+
+    // An Exif item past the 1 MB header prefix is read from its offset.
+    const QString large = writeBytes(temp.path(), "large.heic",
+                                     TestData::heicWithExifDate("2021:03:04 05:06:07", 1024 * 1024));
+    QCOMPARE(Exif::readDateTaken(large).value_or(0), localMs(2021, 3, 4, 5, 6, 7));
+
+    const QString heif = writeBytes(temp.path(), "photo.heif", heic);
+    QCOMPARE(Exif::readDateTaken(heif).value_or(0), localMs(2019, 7, 4, 12, 34, 56));
+}
+
+void TestExif::rejectsBadHeicDates()
+{
+    QTemporaryDir temp;
+    const QString badDate = writeBytes(temp.path(), "bad.heic",
+                                       TestData::heicWithExifDate("2019:13:40 25:61:00"));
+    QVERIFY(!Exif::readDateTaken(badDate).has_value());
+
+    const QByteArray ftypOnlyBytes = TestData::heicWithExifDate("2019:07:04 12:34:56").left(20);
+    QVERIFY(Exif::isHeic(ftypOnlyBytes));
+    const QString ftypOnly = writeBytes(temp.path(), "ftyp.heic", ftypOnlyBytes);
+    QVERIFY(!Exif::readHeicDate(ftypOnly).has_value());
+
+    const QString plain = writeBytes(temp.path(), "plain.heic", QByteArray("not heic", 8));
+    QVERIFY(!Exif::readHeicDate(plain).has_value());
+    QVERIFY(!Exif::readDateTaken(plain).has_value());
+    QVERIFY(!Exif::readHeicDate(QDir(temp.path()).filePath("missing.heic")).has_value());
 }
 
 QTEST_MAIN(TestExif)

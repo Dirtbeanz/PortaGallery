@@ -92,7 +92,7 @@ Started after Android reached parity. Engine is done and tested with CTest.
 - [x] Cached startup from SQLite with background rescan
 - [x] Viewer: previous/next, zoom and pan, keyboard shortcuts, JPEG EXIF info panel, rotation, favorite, trash with confirm
 - [x] Trash planner: unique names in `.trash`, move and copy fallback
-- [ ] HEIC and video dates (Linux)
+- [x] HEIC and video dates (Linux)
 - [x] Justified grid with true aspect ratio, date groups, sort (Linux)
 - [x] Folder albums list and album detail view
 - [x] Virtual collections: create, rename, delete, open, add selected photos, remove photos

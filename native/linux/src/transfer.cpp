@@ -2,6 +2,8 @@
 
 #include "exif.h"
 #include "libraryops.h"
+#include "mediatypes.h"
+#include "videodate.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -56,7 +58,9 @@ std::optional<QString> importFile(const QString &libraryRoot, const QString &sou
 
     const QFileInfo source(sourcePath);
     qint64 stamp = 0;
-    const auto date = Exif::readDateTaken(sourcePath);
+    const auto date = MediaTypes::isVideoPath(sourcePath)
+                          ? VideoDate::readDateTaken(sourcePath)
+                          : Exif::readDateTaken(sourcePath);
     if (date)
         stamp = *date;
     else if (source.lastModified().toMSecsSinceEpoch() > 0)

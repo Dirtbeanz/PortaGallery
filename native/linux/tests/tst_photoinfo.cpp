@@ -1,6 +1,7 @@
 #include "photoinfo.h"
 #include "testdata.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QTemporaryDir>
@@ -11,6 +12,7 @@ class TestPhotoInfo : public QObject {
 
 private slots:
     void readsJpegExifDetails();
+    void readsHeicAndVideoDates();
     void plainImageHasNoExifFields();
 };
 
@@ -110,6 +112,22 @@ void TestPhotoInfo::readsJpegExifDetails()
     QVERIFY(meta.gpsLongitude.has_value());
     QCOMPARE(*meta.gpsLatitude, 51.5);
     QCOMPARE(*meta.gpsLongitude, 0.125);
+}
+
+void TestPhotoInfo::readsHeicAndVideoDates()
+{
+    QTemporaryDir temp;
+    const QString heic = writeBytes(temp.path(), "photo.heic",
+                                    TestData::heicWithExifDate("2019:07:04 12:34:56"));
+    const PhotoMetadata heicMeta = PhotoInfo::read(heic);
+    QCOMPARE(heicMeta.dateTakenMs.value_or(0),
+             QDateTime(QDate(2019, 7, 4), QTime(12, 34, 56)).toMSecsSinceEpoch());
+
+    constexpr qint64 videoUnix = 1700000000LL;
+    const QString video = writeBytes(temp.path(), "clip.mp4",
+                                     TestData::mp4WithMvhd(quint64(videoUnix) + TestData::Mp4EpochOffset));
+    const PhotoMetadata videoMeta = PhotoInfo::read(video);
+    QCOMPARE(videoMeta.dateTakenMs.value_or(0), videoUnix * 1000);
 }
 
 void TestPhotoInfo::plainImageHasNoExifFields()

@@ -21,6 +21,31 @@ inline void put32(QByteArray &b, quint32 v)
     b.append(char((v >> 24) & 0xFF));
 }
 
+inline void put16Be(QByteArray &b, int v)
+{
+    b.append(char((v >> 8) & 0xFF));
+    b.append(char(v & 0xFF));
+}
+
+inline void put32Be(QByteArray &b, quint32 v)
+{
+    b.append(char((v >> 24) & 0xFF));
+    b.append(char((v >> 16) & 0xFF));
+    b.append(char((v >> 8) & 0xFF));
+    b.append(char(v & 0xFF));
+}
+
+inline QByteArray box(const QByteArray &type, const QByteArray &payload)
+{
+    QByteArray out;
+    put32Be(out, quint32(8 + payload.size()));
+    out.append(type);
+    out.append(payload);
+    return out;
+}
+
+inline constexpr quint64 Mp4EpochOffset = 2082844800ULL;
+
 inline QByteArray dateField(const char *text)
 {
     QByteArray out(text);
@@ -193,6 +218,83 @@ inline QByteArray solidJpeg(int width, int height)
     QImage image(width, height, QImage::Format_RGB32);
     image.fill(QColor(120, 160, 200));
     return encodeJpeg(image);
+}
+
+/** Minimal HEIC container with a meta/iinf/iloc Exif item. */
+inline QByteArray heicWithExifDate(const char *date, int extraPad = 0)
+{
+    ExifSpec spec;
+    spec.original = date;
+    QByteArray exifItem;
+    put32Be(exifItem, 6);
+    exifItem.append(buildTiff(spec));
+
+    QByteArray ftypBody("heic");
+    ftypBody.append(QByteArray(4, '\0'));
+    ftypBody.append("mif1");
+    const QByteArray ftyp = box("ftyp", ftypBody);
+
+    QByteArray infeBody;
+    infeBody.append(char(2));
+    infeBody.append(QByteArray(3, '\0'));
+    put16Be(infeBody, 1);
+    put16Be(infeBody, 0);
+    infeBody.append("Exif");
+    infeBody.append(char(0));
+    const QByteArray infe = box("infe", infeBody);
+
+    QByteArray iinfBody;
+    iinfBody.append(QByteArray(4, '\0'));
+    put16Be(iinfBody, 1);
+    iinfBody.append(infe);
+    const QByteArray iinf = box("iinf", iinfBody);
+
+    const QByteArray pad = extraPad > 0 ? box("free", QByteArray(extraPad, '\0')) : QByteArray();
+    const int metaSize = 8 + 4 + iinf.size() + 34;
+    const quint32 exifItemOffset = quint32(ftyp.size() + metaSize + pad.size());
+
+    QByteArray ilocBody;
+    ilocBody.append(QByteArray(4, '\0'));
+    ilocBody.append(char(0x44));
+    ilocBody.append(char(0x40));
+    put16Be(ilocBody, 1);
+    put16Be(ilocBody, 1);
+    put16Be(ilocBody, 0);
+    put32Be(ilocBody, exifItemOffset);
+    put16Be(ilocBody, 1);
+    put32Be(ilocBody, 0);
+    put32Be(ilocBody, quint32(exifItem.size()));
+    const QByteArray iloc = box("iloc", ilocBody);
+
+    QByteArray metaBody;
+    metaBody.append(QByteArray(4, '\0'));
+    metaBody.append(iinf);
+    metaBody.append(iloc);
+    const QByteArray meta = box("meta", metaBody);
+    Q_ASSERT(ftyp.size() + meta.size() + pad.size() == int(exifItemOffset));
+    return ftyp + meta + pad + exifItem;
+}
+
+/** Minimal MP4 with an mvhd creation time (seconds since 1904 UTC). */
+inline QByteArray mp4WithMvhd(quint64 creationSeconds, int version = 0, int headPad = 0)
+{
+    QByteArray mvhdBody;
+    mvhdBody.append(char(version));
+    mvhdBody.append(QByteArray(3, '\0'));
+    if (version == 1) {
+        put32Be(mvhdBody, quint32(creationSeconds >> 32));
+        put32Be(mvhdBody, quint32(creationSeconds & 0xFFFFFFFFULL));
+    } else {
+        put32Be(mvhdBody, quint32(creationSeconds & 0xFFFFFFFFULL));
+    }
+    mvhdBody.append(QByteArray(80, '\0'));
+    const QByteArray moov = box("moov", box("mvhd", mvhdBody));
+    QByteArray ftypBody("isom");
+    ftypBody.append(QByteArray(4, '\0'));
+    QByteArray out = box("ftyp", ftypBody);
+    out.append(QByteArray(headPad, '\0'));
+    out.append(moov);
+    return out;
 }
 
 } // namespace TestData

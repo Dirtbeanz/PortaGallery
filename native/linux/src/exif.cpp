@@ -6,6 +6,7 @@
 #include <QTime>
 #include <QList>
 #include <QVector>
+#include <limits>
 #include <utility>
 
 namespace {
@@ -217,6 +218,184 @@ ThumbScan scanThumb(const QByteArray &header)
     return {};
 }
 
+struct IsoBox {
+    QByteArray type;
+    int start = 0;
+    int end = 0;
+};
+
+std::optional<IsoBox> nextIsoBox(const QByteArray &b, int off, int limit)
+{
+    if (limit > b.size())
+        limit = b.size();
+    if (off < 0 || off + 8 > limit)
+        return std::nullopt;
+    quint64 size = u32(b, off, false);
+    int contentStart = off + 8;
+    if (size == 1) {
+        if (off + 16 > limit)
+            return std::nullopt;
+        const quint64 high = u32(b, off + 8, false);
+        const quint64 low = u32(b, off + 12, false);
+        size = (high << 32) | low;
+        contentStart = off + 16;
+    } else if (size == 0) {
+        size = quint64(limit - off);
+    }
+    if (size < 8 || quint64(limit - off) < size)
+        return std::nullopt;
+    IsoBox box;
+    box.type = b.mid(off + 4, 4);
+    box.start = contentStart;
+    box.end = off + int(size);
+    if (box.start > box.end)
+        return std::nullopt;
+    return box;
+}
+
+std::optional<IsoBox> findIsoBox(const QByteArray &b, int start, int end, const QByteArray &type)
+{
+    int off = start;
+    while (off < end) {
+        const auto box = nextIsoBox(b, off, end);
+        if (!box)
+            return std::nullopt;
+        if (box->type == type)
+            return box;
+        off = box->end;
+    }
+    return std::nullopt;
+}
+
+std::optional<int> heicExifItemId(const QByteArray &b, int start, int end)
+{
+    if (start + 4 > end)
+        return std::nullopt;
+    const int version = static_cast<unsigned char>(b[start]);
+    int p = start + 4;
+    quint64 count = 0;
+    if (version == 0) {
+        if (p + 2 > end)
+            return std::nullopt;
+        count = u16(b, p, false);
+        p += 2;
+    } else {
+        if (p + 4 > end)
+            return std::nullopt;
+        count = u32(b, p, false);
+        p += 4;
+    }
+    for (quint64 i = 0; i < count && p < end; ++i) {
+        const auto box = nextIsoBox(b, p, end);
+        if (!box)
+            return std::nullopt;
+        if (box->type == "infe" && box->start + 12 <= box->end) {
+            const int infeVersion = static_cast<unsigned char>(b[box->start]);
+            if (infeVersion >= 2) {
+                const int itemId = u16(b, box->start + 4, false);
+                if (b.mid(box->start + 8, 4) == "Exif")
+                    return itemId;
+            }
+        }
+        p = box->end;
+    }
+    return std::nullopt;
+}
+
+std::optional<quint64> readSizedUInt(const QByteArray &b, int pos, int size, int limit)
+{
+    if (size == 0)
+        return 0;
+    if (size < 0 || size > 8 || pos < 0 || pos + size > limit)
+        return std::nullopt;
+    quint64 value = 0;
+    for (int i = 0; i < size; ++i)
+        value = (value << 8) | static_cast<unsigned char>(b[pos + i]);
+    return value;
+}
+
+struct HeicExtent {
+    qint64 offset = 0;
+    qint64 length = 0;
+};
+
+std::optional<HeicExtent> heicItemExtent(const QByteArray &b, int start, int end, int itemId)
+{
+    if (start + 8 > end)
+        return std::nullopt;
+    const int version = static_cast<unsigned char>(b[start]);
+    int p = start + 4;
+    const int sizes = static_cast<unsigned char>(b[p]);
+    const int sizes2 = static_cast<unsigned char>(b[p + 1]);
+    p += 2;
+    const int offsetSize = sizes >> 4;
+    const int lengthSize = sizes & 0x0F;
+    const int baseOffsetSize = sizes2 >> 4;
+    const int indexSize = version >= 1 ? (sizes2 & 0x0F) : 0;
+
+    quint64 itemCount = 0;
+    if (version < 2) {
+        if (p + 2 > end)
+            return std::nullopt;
+        itemCount = u16(b, p, false);
+        p += 2;
+    } else {
+        if (p + 4 > end)
+            return std::nullopt;
+        itemCount = u32(b, p, false);
+        p += 4;
+    }
+
+    for (quint64 i = 0; i < itemCount && p < end; ++i) {
+        quint32 id = 0;
+        if (version < 2) {
+            if (p + 2 > end)
+                return std::nullopt;
+            id = u16(b, p, false);
+            p += 2;
+        } else {
+            if (p + 4 > end)
+                return std::nullopt;
+            id = u32(b, p, false);
+            p += 4;
+        }
+        if (version >= 1) {
+            if (p + 2 > end)
+                return std::nullopt;
+            p += 2;
+        }
+        if (p + 2 > end)
+            return std::nullopt;
+        p += 2;
+        const auto baseOffset = readSizedUInt(b, p, baseOffsetSize, end);
+        p += baseOffsetSize;
+        if (!baseOffset || p + 2 > end)
+            return std::nullopt;
+        const int extentCount = u16(b, p, false);
+        p += 2;
+        for (int e = 0; e < extentCount && p < end; ++e) {
+            if (version >= 1 && indexSize > 0) {
+                if (p + indexSize > end)
+                    return std::nullopt;
+                p += indexSize;
+            }
+            const auto extentOffset = readSizedUInt(b, p, offsetSize, end);
+            p += offsetSize;
+            const auto extentLength = readSizedUInt(b, p, lengthSize, end);
+            p += lengthSize;
+            if (!extentOffset || !extentLength)
+                return std::nullopt;
+            if (id == quint32(itemId)) {
+                const quint64 max = quint64(std::numeric_limits<qint64>::max());
+                if (*baseOffset > max || *extentOffset > max - *baseOffset || *extentLength > max)
+                    return std::nullopt;
+                return HeicExtent{qint64(*baseOffset + *extentOffset), qint64(*extentLength)};
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 } // namespace
 
 namespace Exif {
@@ -302,12 +481,73 @@ std::optional<qint64> parseJpegDate(const QByteArray &header)
     return std::nullopt;
 }
 
+std::optional<qint64> readHeicDate(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return std::nullopt;
+    const qint64 fileSize = file.size();
+    if (fileSize < 12)
+        return std::nullopt;
+    const QByteArray header = file.read(qMin<qint64>(fileSize, 1024 * 1024));
+    if (!isHeic(header))
+        return std::nullopt;
+
+    const auto meta = findIsoBox(header, 0, header.size(), "meta");
+    if (!meta)
+        return std::nullopt;
+    const int metaStart = meta->start + 4;
+    if (metaStart > meta->end)
+        return std::nullopt;
+    const auto iinf = findIsoBox(header, metaStart, meta->end, "iinf");
+    const auto iloc = findIsoBox(header, metaStart, meta->end, "iloc");
+    if (!iinf || !iloc)
+        return std::nullopt;
+    const auto itemId = heicExifItemId(header, iinf->start, iinf->end);
+    if (!itemId)
+        return std::nullopt;
+    const auto extent = heicItemExtent(header, iloc->start, iloc->end, *itemId);
+    if (!extent)
+        return std::nullopt;
+    const qint64 offset = extent->offset;
+    const qint64 length = extent->length;
+    if (offset < 0 || length <= 0 || offset > fileSize || length > fileSize - offset)
+        return std::nullopt;
+
+    QByteArray payload;
+    if (offset <= header.size() && length <= header.size() - offset)
+        payload = header.mid(int(offset), int(length));
+    else if (file.seek(offset))
+        payload = file.read(qMin<qint64>(length, 262144));
+    else
+        return std::nullopt;
+
+    int tiff = -1;
+    const int searchEnd = qMin(payload.size(), 64);
+    for (int i = 0; i + 4 <= payload.size() && i < searchEnd; ++i) {
+        const auto *p = reinterpret_cast<const unsigned char *>(payload.constData() + i);
+        const bool little = p[0] == 'I' && p[1] == 'I' && p[2] == 0x2A && p[3] == 0x00;
+        const bool big = p[0] == 'M' && p[1] == 'M' && p[2] == 0x00 && p[3] == 0x2A;
+        if (little || big) {
+            tiff = i;
+            break;
+        }
+    }
+    if (tiff < 0)
+        return std::nullopt;
+    return parseTiffDate(payload, tiff);
+}
+
 std::optional<qint64> readDateTaken(const QString &path)
 {
     const QByteArray header = readPrefix(path, 65536);
     if (header.isEmpty())
         return std::nullopt;
-    return parseJpegDate(header);
+    if (isJpeg(header))
+        return parseJpegDate(header);
+    if (isHeic(header))
+        return readHeicDate(path);
+    return std::nullopt;
 }
 
 int parseOrientation(const QByteArray &b, int start, int length)

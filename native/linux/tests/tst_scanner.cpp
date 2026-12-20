@@ -1,5 +1,6 @@
 #include "mediatypes.h"
 #include "scanner.h"
+#include "testdata.h"
 
 #include <QDir>
 #include <QFile>
@@ -15,6 +16,7 @@ private slots:
     void scansAndGroupsAlbums();
     void hiddenAndNomediaRules();
     void skipsSymlinks();
+    void readsHeicAndVideoDates();
 };
 
 static void touch(const QString &path)
@@ -108,6 +110,36 @@ void TestScanner::skipsSymlinks()
         names << p.name;
     QVERIFY(names.contains("a.jpg"));
     QVERIFY(!names.contains("link.jpg"));
+}
+
+void TestScanner::readsHeicAndVideoDates()
+{
+    QTemporaryDir temp;
+    const QString root = temp.path();
+    const auto writeBytes = [&](const QString &name, const QByteArray &bytes) {
+        QFile f(QDir(root).filePath(name));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QCOMPARE(f.write(bytes), bytes.size());
+    };
+    writeBytes("photo.heic", TestData::heicWithExifDate("2019:07:04 12:34:56"));
+    constexpr qint64 videoUnix = 1700000000LL;
+    writeBytes("clip.mp4", TestData::mp4WithMvhd(quint64(videoUnix) + TestData::Mp4EpochOffset));
+    writeBytes("plain.jpg", TestData::solidJpeg(40, 30));
+
+    const auto photos = Scanner(false).scan(root);
+    QCOMPARE(photos.size(), 3);
+    const qint64 heicMs = QDateTime(QDate(2019, 7, 4), QTime(12, 34, 56)).toMSecsSinceEpoch();
+    for (const PhotoItem &p : photos) {
+        if (p.name == "photo.heic") {
+            QVERIFY(!p.isVideo);
+            QCOMPARE(p.dateTakenMs.value_or(0), heicMs);
+        } else if (p.name == "clip.mp4") {
+            QVERIFY(p.isVideo);
+            QCOMPARE(p.dateTakenMs.value_or(0), videoUnix * 1000);
+        } else if (p.name == "plain.jpg") {
+            QVERIFY(!p.dateTakenMs.has_value());
+        }
+    }
 }
 
 QTEST_MAIN(TestScanner)

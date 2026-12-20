@@ -49,6 +49,8 @@ add_library(portagallery_core STATIC
     src/thumbnails.cpp
     src/transfer.h
     src/transfer.cpp
+    src/videodate.h
+    src/videodate.cpp
 )
 target_include_directories(portagallery_core PUBLIC src)
 target_link_libraries(portagallery_core PUBLIC Qt6::Core Qt6::Gui Qt6::Concurrent PkgConfig::SQLITE3)
@@ -94,4 +96,5 @@ add_qt_test(tst_report)
 add_qt_test(tst_scanner)
 add_qt_test(tst_thumbnails)
 add_qt_test(tst_transfer)
+add_qt_test(tst_videodate)
 add_qt_test(tst_viewerstate)

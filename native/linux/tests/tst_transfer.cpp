@@ -17,6 +17,7 @@ private slots:
     void importCopiesFileAndStampsCaptureDate();
     void importUsesSubFolderAndUniqueName();
     void importFallsBackToSourceModifiedTime();
+    void importStampsHeicAndVideoDates();
     void exportNeverOverwritesExistingFile();
 };
 
@@ -97,6 +98,28 @@ void TestTransfer::importFallsBackToSourceModifiedTime()
     QVERIFY(imported.has_value());
     QCOMPARE(QFileInfo(*imported).lastModified().toMSecsSinceEpoch(), modified);
     QVERIFY(!PhotoTransfer::importFile(library, QDir(root).filePath("missing.jpg")).has_value());
+}
+
+void TestTransfer::importStampsHeicAndVideoDates()
+{
+    QTemporaryDir temp;
+    const QString root = temp.path();
+    const QString library = QDir(root).filePath("lib");
+    QDir().mkpath(library);
+
+    const QString heic = QDir(root).filePath("photo.heic");
+    writeFile(heic, TestData::heicWithExifDate("2019:07:04 12:34:56"));
+    const auto importedHeic = PhotoTransfer::importFile(library, heic);
+    QVERIFY(importedHeic.has_value());
+    const qint64 heicExpected = QDateTime(QDate(2019, 7, 4), QTime(12, 34, 56)).toMSecsSinceEpoch();
+    QVERIFY(qAbs(QFileInfo(*importedHeic).lastModified().toMSecsSinceEpoch() - heicExpected) < 2000);
+
+    constexpr qint64 videoUnix = 1700000000LL;
+    const QString video = QDir(root).filePath("clip.mp4");
+    writeFile(video, TestData::mp4WithMvhd(quint64(videoUnix) + TestData::Mp4EpochOffset));
+    const auto importedVideo = PhotoTransfer::importFile(library, video);
+    QVERIFY(importedVideo.has_value());
+    QVERIFY(qAbs(QFileInfo(*importedVideo).lastModified().toMSecsSinceEpoch() - videoUnix * 1000) < 2000);
 }
 
 void TestTransfer::exportNeverOverwritesExistingFile()
