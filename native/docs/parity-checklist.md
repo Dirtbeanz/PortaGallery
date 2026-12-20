@@ -99,7 +99,8 @@ Started after Android reached parity. Engine is done and tested with CTest.
 - [x] Trash screen: list, restore with unique name and metadata move, empty trash
 - [x] Viewer date edit and tags/comment editor (Linux)
 - [x] Favorites view, search, bulk actions, album rename/dissolve/delete (Linux)
-- [ ] Duplicates, import/export, settings, diagnostic log, drive banner, CSV report, map (Linux)
+- [x] Duplicates finder and cleanup (Linux)
+- [ ] Import/export, settings, diagnostic log, drive banner, CSV report, map (Linux)
 - [ ] Video playback (libmpv), open with system player (Linux)
 - [ ] AppImage packaging (Linux)
 

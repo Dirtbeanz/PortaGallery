@@ -53,6 +53,9 @@ private slots:
     void renameAlbum();
     void dissolveAlbum();
     void deleteAlbum();
+    void scanDuplicates();
+    void updateDuplicateSelection();
+    void trashSelectedDuplicates();
 
 private:
     void showGrid(const QVector<PhotoItem> &photos);
@@ -63,6 +66,7 @@ private:
     void refreshAlbumsList();
     void refreshCollectionsList();
     void refreshTrashList();
+    void populateDuplicatesList();
     void openAlbum(const QString &path);
     void openCollection(qint64 id, const QString &name);
     void addSelectedToCollection();
@@ -91,6 +95,10 @@ private:
     QPushButton *m_albumRenameButton = nullptr;
     QPushButton *m_albumDissolveButton = nullptr;
     QPushButton *m_albumDeleteButton = nullptr;
+    QListWidget *m_duplicatesList = nullptr;
+    QLabel *m_duplicatesStatus = nullptr;
+    QPushButton *m_duplicatesTrashButton = nullptr;
+    QPushButton *m_duplicatesRescanButton = nullptr;
     QListWidget *m_albumList = nullptr;
     QListWidget *m_collectionList = nullptr;
     QListWidget *m_trashList = nullptr;
@@ -100,7 +108,12 @@ private:
     qint64 m_collectionId = -1;
     QString m_collectionName;
     QThreadPool m_thumbPool;
+    QThreadPool m_duplicatesPool;
     std::shared_ptr<std::atomic_bool> m_generation;
+    std::shared_ptr<std::atomic_bool> m_duplicateGeneration;
+    QVector<QVector<PhotoItem>> m_duplicateGroups;
+    QSet<QString> m_duplicateSelected;
+    bool m_duplicateScanning = false;
     QVector<PhotoItem> m_items;     ///< All library photos.
     QVector<PhotoItem> m_displayed; ///< Photos in the grid (all, album, collection, or favorites).
     QSet<QString> m_favorites;

@@ -17,6 +17,8 @@ add_library(portagallery_core STATIC
     src/configstore.cpp
     src/database.h
     src/database.cpp
+    src/duplicates.h
+    src/duplicates.cpp
     src/exif.h
     src/exif.cpp
     src/librarymodel.h
@@ -62,6 +64,7 @@ endfunction()
 add_qt_test(tst_apppaths)
 add_qt_test(tst_configstore)
 add_qt_test(tst_database)
+add_qt_test(tst_duplicates)
 add_qt_test(tst_exif)
 add_qt_test(tst_librarymodel)
 add_qt_test(tst_libraryops)

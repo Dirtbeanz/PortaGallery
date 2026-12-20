@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 
 #include "apppaths.h"
+#include "duplicates.h"
 #include "librarymodel.h"
 #include "libraryops.h"
 #include "organize.h"
@@ -25,6 +26,7 @@
 #include <QPixmap>
 #include <QPointer>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QRunnable>
 #include <QSlider>
 #include <QStackedWidget>
@@ -49,6 +51,23 @@ private:
 QString photoCountLabel(int count)
 {
     return count == 1 ? QStringLiteral("1 photo") : QStringLiteral("%1 photos").arg(count);
+}
+
+QString sizeLabel(qint64 bytes)
+{
+    if (bytes < 1024)
+        return QStringLiteral("%1 B").arg(bytes);
+    if (bytes < 1024 * 1024)
+        return QStringLiteral("%1 KB").arg(bytes / 1024.0, 0, 'f', 1);
+    return QStringLiteral("%1 MB").arg(bytes / (1024.0 * 1024.0), 0, 'f', 1);
+}
+
+QString duplicateGroupStatus(int groups)
+{
+    if (groups == 0)
+        return QStringLiteral("No duplicates found");
+    return groups == 1 ? QStringLiteral("Found 1 group of duplicates")
+                       : QStringLiteral("Found %1 groups of duplicates").arg(groups);
 }
 
 QWidget *makeListPage(QWidget *parent, QListWidget *&list, const QString &hint,
@@ -80,6 +99,7 @@ MainWindow::MainWindow(QWidget *parent)
     setWindowTitle(QStringLiteral("PortaGallery"));
     resize(1100, 750);
     m_thumbPool.setMaxThreadCount(3);
+    m_duplicatesPool.setMaxThreadCount(1);
 
     m_config.load();
     if (!m_db.open(AppPaths::databaseFile()))
@@ -96,6 +116,7 @@ MainWindow::MainWindow(QWidget *parent)
     m_tabs->addTab(QStringLiteral("Collections"));
     m_tabs->addTab(QStringLiteral("Favorites"));
     m_tabs->addTab(QStringLiteral("Trash"));
+    m_tabs->addTab(QStringLiteral("Duplicates"));
     rootLayout->addWidget(m_tabs);
 
     m_pages = new QStackedWidget(central);
@@ -178,6 +199,26 @@ MainWindow::MainWindow(QWidget *parent)
         central, m_trashList, QStringLiteral("Trash. Restored files go back to their original folder."),
         {{QStringLiteral("Restore"), [this] { restoreSelectedTrash(); }},
          {QStringLiteral("Empty Trash"), [this] { emptyTrash(); }}}));
+    // Page 4: duplicates.
+    {
+        auto *page = new QWidget(central);
+        auto *layout = new QVBoxLayout(page);
+        layout->addWidget(new QLabel(QStringLiteral("Duplicate photos. Photos with the same size, start, and end are grouped. The first copy in each group stays unchecked."), page));
+        m_duplicatesStatus = new QLabel(page);
+        layout->addWidget(m_duplicatesStatus);
+        m_duplicatesList = new QListWidget(page);
+        layout->addWidget(m_duplicatesList, 1);
+        auto *row = new QHBoxLayout();
+        m_duplicatesRescanButton = new QPushButton(QStringLiteral("Rescan"), page);
+        m_duplicatesTrashButton = new QPushButton(QStringLiteral("Move Selected to Trash"), page);
+        m_duplicatesRescanButton->setFocusPolicy(Qt::NoFocus);
+        m_duplicatesTrashButton->setFocusPolicy(Qt::NoFocus);
+        row->addWidget(m_duplicatesRescanButton);
+        row->addWidget(m_duplicatesTrashButton);
+        row->addStretch(1);
+        layout->addLayout(row);
+        m_pages->addWidget(page);
+    }
 
     setCentralWidget(central);
 
@@ -214,6 +255,9 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_albumRenameButton, &QPushButton::clicked, this, &MainWindow::renameAlbum);
     connect(m_albumDissolveButton, &QPushButton::clicked, this, &MainWindow::dissolveAlbum);
     connect(m_albumDeleteButton, &QPushButton::clicked, this, &MainWindow::deleteAlbum);
+    connect(m_duplicatesRescanButton, &QPushButton::clicked, this, &MainWindow::scanDuplicates);
+    connect(m_duplicatesTrashButton, &QPushButton::clicked, this, &MainWindow::trashSelectedDuplicates);
+    connect(m_duplicatesList, &QListWidget::itemChanged, this, &MainWindow::updateDuplicateSelection);
     connect(m_albumList, &QListWidget::itemDoubleClicked, this, &MainWindow::onAlbumActivated);
     connect(m_collectionList, &QListWidget::itemDoubleClicked, this, &MainWindow::onCollectionActivated);
     connect(m_model, &LibraryModel::photosChanged, this, &MainWindow::onPhotosChanged);
@@ -231,10 +275,13 @@ MainWindow::~MainWindow()
 {
     if (m_generation)
         m_generation->store(false);
+    if (m_duplicateGeneration)
+        m_duplicateGeneration->store(false);
     // Delete the model before m_db so a running scan cannot touch a dead database.
     delete m_model;
     m_model = nullptr;
     m_thumbPool.waitForDone();
+    m_duplicatesPool.waitForDone();
 }
 
 void MainWindow::chooseLibrary()
@@ -300,7 +347,7 @@ void MainWindow::onPhotosChanged(const QVector<PhotoItem> &photos)
         refreshAlbumsList();
     } else if (page == 2) {
         refreshCollectionsList();
-    } else {
+    } else if (page == 3) {
         refreshTrashList();
     }
     updateStatus();
@@ -404,9 +451,12 @@ void MainWindow::onTabChanged(int index)
         m_pages->setCurrentIndex(0);
         updateGridHeader();
         refreshGrid();
-    } else {
+    } else if (index == 4) {
         m_pages->setCurrentIndex(3);
         refreshTrashList();
+    } else {
+        m_pages->setCurrentIndex(4);
+        scanDuplicates();
     }
     updateStatus();
 }
@@ -740,6 +790,137 @@ void MainWindow::deleteAlbum()
             m_db.addTrashItem(entry);
     }
     returnToAlbums();
+}
+
+void MainWindow::scanDuplicates()
+{
+    if (m_duplicateGeneration)
+        m_duplicateGeneration->store(false);
+    m_duplicateGeneration = std::make_shared<std::atomic_bool>(true);
+    auto generation = m_duplicateGeneration;
+    m_duplicateScanning = true;
+    m_duplicateGroups.clear();
+    m_duplicateSelected.clear();
+    populateDuplicatesList();
+    m_duplicatesStatus->setText(QStringLiteral("Grouping files by size..."));
+    m_duplicatesRescanButton->setEnabled(false);
+
+    const QVector<PhotoItem> photos = m_items;
+    QPointer<MainWindow> self(this);
+    auto work = [self, generation, photos] {
+        const auto groups = DuplicateFinder::findDuplicates(photos, [self, generation](int scanned, int total) {
+            if (!self || !generation->load())
+                return;
+            QMetaObject::invokeMethod(self, [self, generation, scanned, total] {
+                if (!self || !generation->load() || !self->m_duplicateScanning)
+                    return;
+                self->m_duplicatesStatus->setText(
+                    QStringLiteral("Comparing %1 / %2 files...").arg(scanned).arg(total));
+            }, Qt::QueuedConnection);
+        });
+        if (!self || !generation->load())
+            return;
+        QMetaObject::invokeMethod(self, [self, generation, groups] {
+            if (!self || !generation->load())
+                return;
+            self->m_duplicateScanning = false;
+            self->m_duplicateGroups = groups;
+            self->m_duplicateSelected.clear();
+            for (const auto &group : groups) {
+                for (int i = 1; i < group.size(); i++)
+                    self->m_duplicateSelected.insert(group[i].path);
+            }
+            self->m_duplicatesRescanButton->setEnabled(true);
+            self->populateDuplicatesList();
+            self->m_duplicatesStatus->setText(duplicateGroupStatus(groups.size()));
+        }, Qt::QueuedConnection);
+    };
+    m_duplicatesPool.start(new LambdaRunnable(work));
+}
+
+void MainWindow::populateDuplicatesList()
+{
+    const QSignalBlocker blocker(m_duplicatesList);
+    m_duplicatesList->setUpdatesEnabled(false);
+    m_duplicatesList->clear();
+    for (const auto &group : m_duplicateGroups) {
+        auto *header = new QListWidgetItem(
+            QStringLiteral("%1 copies · %2").arg(group.size()).arg(sizeLabel(group.first().sizeBytes)));
+        header->setFlags(Qt::ItemIsEnabled);
+        m_duplicatesList->addItem(header);
+        for (const PhotoItem &photo : group) {
+            auto *item = new QListWidgetItem(QStringLiteral("%1 — %2")
+                                                 .arg(photo.name, photo.album.isEmpty()
+                                                                      ? QStringLiteral("Photos")
+                                                                      : photo.album));
+            item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
+            item->setCheckState(m_duplicateSelected.contains(photo.path) ? Qt::Checked : Qt::Unchecked);
+            item->setData(Qt::UserRole, photo.path);
+            m_duplicatesList->addItem(item);
+        }
+    }
+    m_duplicatesList->setUpdatesEnabled(true);
+    updateDuplicateSelection();
+}
+
+void MainWindow::updateDuplicateSelection()
+{
+    m_duplicateSelected.clear();
+    for (int i = 0; i < m_duplicatesList->count(); i++) {
+        QListWidgetItem *item = m_duplicatesList->item(i);
+        if ((item->flags() & Qt::ItemIsUserCheckable) && item->checkState() == Qt::Checked)
+            m_duplicateSelected.insert(item->data(Qt::UserRole).toString());
+    }
+    m_duplicatesTrashButton->setEnabled(!m_duplicateSelected.isEmpty() && !m_duplicateScanning);
+    m_duplicatesTrashButton->setText(
+        m_duplicateSelected.isEmpty()
+            ? QStringLiteral("Move Selected to Trash")
+            : QStringLiteral("Move %1 Selected to Trash").arg(m_duplicateSelected.size()));
+}
+
+void MainWindow::trashSelectedDuplicates()
+{
+    if (m_duplicateSelected.isEmpty() || m_config.libraryPath.isEmpty())
+        return;
+    if (QMessageBox::question(this, QStringLiteral("Move to trash"),
+                              QStringLiteral("Move %1 to the trash? You can restore %2 later.")
+                                  .arg(photoCountLabel(m_duplicateSelected.size()),
+                                       m_duplicateSelected.size() == 1 ? QStringLiteral("it") : QStringLiteral("them")))
+        != QMessageBox::Yes) {
+        return;
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QSet<QString> trashedPaths;
+    int trashed = 0;
+    for (const auto &group : m_duplicateGroups) {
+        for (const PhotoItem &photo : group) {
+            if (!m_duplicateSelected.contains(photo.path) || trashedPaths.contains(photo.path))
+                continue;
+            const auto entry = LibraryOps::trashPhoto(m_config.libraryPath, photo.path, now);
+            if (!entry)
+                continue;
+            if (m_db.isOpen())
+                m_db.addTrashItem(*entry);
+            trashedPaths.insert(photo.path);
+            trashed++;
+        }
+    }
+    QVector<QVector<PhotoItem>> remaining;
+    for (const auto &group : m_duplicateGroups) {
+        QVector<PhotoItem> kept;
+        for (const PhotoItem &photo : group) {
+            if (!m_duplicateSelected.contains(photo.path))
+                kept.push_back(photo);
+        }
+        if (kept.size() > 1)
+            remaining.push_back(kept);
+    }
+    m_duplicateGroups = remaining;
+    m_duplicateSelected.clear();
+    populateDuplicatesList();
+    m_duplicatesStatus->setText(duplicateGroupStatus(remaining.size()));
+    m_status->setText(QStringLiteral("Moved %1 to the trash").arg(photoCountLabel(trashed)));
+    rescan();
 }
 
 void MainWindow::refreshAlbumsList()
