@@ -12,6 +12,8 @@ pkg_check_modules(SQLITE3 REQUIRED IMPORTED_TARGET sqlite3)
 pkg_check_modules(MPV REQUIRED IMPORTED_TARGET mpv)
 
 add_library(portagallery_core STATIC
+    src/appimage.h
+    src/appimage.cpp
     src/apppaths.h
     src/apppaths.cpp
     src/configstore.h
@@ -72,6 +74,10 @@ qt_add_executable(portagallery
     src/videowidget.cpp
 )
 target_link_libraries(portagallery PRIVATE portagallery_core Qt6::Widgets Qt6::OpenGLWidgets Qt6::Concurrent Qt6::Network PkgConfig::MPV)
+set_target_properties(portagallery PROPERTIES INSTALL_RPATH "$ORIGIN/../lib")
+
+qt_add_executable(portagallery_makeappdir tools/makeappdir.cpp)
+target_link_libraries(portagallery_makeappdir PRIVATE portagallery_core)
 
 install(TARGETS portagallery RUNTIME DESTINATION bin)
 
@@ -84,6 +90,7 @@ function(add_qt_test name)
     add_test(NAME ${name} COMMAND ${name})
 endfunction()
 
+add_qt_test(tst_appimage)
 add_qt_test(tst_apppaths)
 add_qt_test(tst_configstore)
 add_qt_test(tst_database)

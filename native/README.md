@@ -37,4 +37,12 @@ cmake --build build/native-linux -j"$(nproc)"
 ctest --test-dir build/native-linux --output-on-failure
 ```
 
+Linux AppImage:
+
+```sh
+./native/linux/packaging/build_appimage.sh
+```
+
+This writes `dist/PortaGallery-x86_64.AppImage`. It needs `appimagetool`.
+
 CI runs both in `.github/workflows/native-ci.yml`.

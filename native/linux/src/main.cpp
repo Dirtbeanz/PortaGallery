@@ -8,6 +8,7 @@ int main(int argc, char *argv[])
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("PortaGallery"));
     QApplication::setOrganizationName(QStringLiteral("com.photoalbum.photo_gallery"));
+    QApplication::setDesktopFileName(QStringLiteral("portagallery"));
     // libmpv requires LC_NUMERIC=C; Qt sets the locale from the environment.
     std::setlocale(LC_NUMERIC, "C");
 

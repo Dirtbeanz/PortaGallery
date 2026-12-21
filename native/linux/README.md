@@ -33,7 +33,20 @@ and comment editor, and trash. Videos play in the viewer with libmpv
 system player" button opens the video in mpv, haruna, vlc, celluloid, smplayer,
 or totem, whichever is installed first.
 
-Not yet on Linux: AppImage.
+## AppImage
+
+```sh
+./native/linux/packaging/build_appimage.sh
+```
+
+The script builds a Release binary in `build/native-linux-appimage`, installs it
+into an AppDir with Qt 6, the Qt plugins, libmpv, and the needed shared
+libraries (glibc and graphics drivers come from the system), then writes
+`dist/PortaGallery-x86_64.AppImage`.
+
+Packaging needs `appimagetool` in `PATH` or `~/.local/bin`. Set `QT_PLUGIN_DIR`
+if the Qt plugin folder is not found through `qmake6`. Set `OUTPUT` to change
+the AppImage path, and `BUILD_DIR` or `APP_DIR` to change the build folders.
 
 ## Build and test
 

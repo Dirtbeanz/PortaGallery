@@ -103,11 +103,11 @@ Started after Android reached parity. Engine is done and tested with CTest.
 - [x] Import to album/root, export with unique names, CSV report (Linux)
 - [x] Settings screen, diagnostic log, drive-missing banner, map (Linux)
 - [x] Video playback (libmpv), open with system player (Linux)
-- [ ] AppImage packaging (Linux)
+- [x] AppImage packaging (Linux)
 
 ## Packaging
 
 - [ ] Android release build and signing
-- [ ] Linux AppImage
+- [x] Linux AppImage
 - [ ] CI: tests on both platforms, artifacts
 - [ ] Migration notes from Flutter
