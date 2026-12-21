@@ -418,9 +418,10 @@ VideoPlayerWidget::VideoPlayerWidget(DiagnosticLog *diagnostics, QWidget *parent
     layout->addWidget(m_view, 1);
 
     auto *controls = new QWidget(this);
-    controls->setStyleSheet(QStringLiteral("background: #18181c; color: #e6e6ea;"));
+    controls->setObjectName(QStringLiteral("videoControls"));
+    controls->setAttribute(Qt::WA_StyledBackground, true);
     auto *row = new QHBoxLayout(controls);
-    row->setContentsMargins(8, 6, 8, 6);
+    row->setContentsMargins(10, 8, 10, 8);
 
     m_playButton = new QPushButton(QStringLiteral("Play"), controls);
     m_playButton->setToolTip(QStringLiteral("Play or pause (Space)"));

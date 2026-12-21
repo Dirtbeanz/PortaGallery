@@ -1,5 +1,7 @@
 #include "mapview.h"
 
+#include "theme.h"
+
 #include <QMouseEvent>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -78,7 +80,7 @@ void MapView::requestTiles()
 void MapView::paintEvent(QPaintEvent *)
 {
     QPainter painter(this);
-    painter.fillRect(rect(), QColor(0x1b, 0x1b, 0x1f));
+    painter.fillRect(rect(), Theme::isDark() ? QColor(0x16, 0x1a, 0x20) : QColor(0xe9, 0xec, 0xf1));
     const double w = width();
     const double h = height();
     requestTiles();
@@ -99,7 +101,7 @@ void MapView::paintEvent(QPaintEvent *)
         if (s.x < -48.0 || s.x > w + 48.0 || s.y < -48.0 || s.y > h + 48.0)
             continue;
         painter.setPen(QPen(Qt::white, 2.0));
-        painter.setBrush(QColor(0xd3, 0x2f, 0x2f));
+        painter.setBrush(Theme::colors().accent);
         painter.drawEllipse(QPointF(s.x, s.y), kMarkerRadius, kMarkerRadius);
     }
 }

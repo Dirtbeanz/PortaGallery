@@ -23,6 +23,7 @@ public:
     void clear();
     void setZoomLevel(int level);
     void setThumbnail(const QString &path, const QPixmap &pixmap);
+    void refreshTheme();
     QStringList selectedPaths() const;
     void focusGrid();
 

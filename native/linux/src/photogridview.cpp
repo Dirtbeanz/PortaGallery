@@ -1,5 +1,7 @@
 #include "photogridview.h"
 
+#include "theme.h"
+
 #include <QColor>
 #include <QEvent>
 #include <QFont>
@@ -9,6 +11,7 @@
 #include <QKeySequence>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QSet>
@@ -80,7 +83,7 @@ protected:
     void paintEvent(QPaintEvent *event) override
     {
         QPainter painter(this);
-        painter.fillRect(event->rect(), palette().color(QPalette::Base));
+        painter.fillRect(event->rect(), Theme::colors().window);
         painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
         const QRectF clip(event->rect());
         for (const TimelineEntry &entry : m_layout.entries) {
@@ -92,11 +95,13 @@ protected:
                 if (entry.sectionIndex < 0 || entry.sectionIndex >= m_sections.size())
                     continue;
                 QFont font = painter.font();
-                font.setBold(true);
+                font.setPointSizeF(std::max(9.0, font.pointSizeF() * 0.95));
+                font.setWeight(QFont::DemiBold);
                 painter.setFont(font);
-                painter.setPen(palette().color(QPalette::Highlight));
-                const QRectF labelRect(12.0, entry.start,
-                                       std::max(0.0, m_layout.width - 24.0), entry.height);
+                painter.setPen(Theme::colors().text);
+                const double inset = JustifiedLayout::HPadding + 10.0;
+                const QRectF labelRect(inset, entry.start, std::max(0.0, m_layout.width - 2.0 * inset),
+                                       entry.height);
                 painter.drawText(labelRect, Qt::AlignLeft | Qt::AlignVCenter,
                                  m_sections[entry.sectionIndex].header);
                 continue;
@@ -259,9 +264,18 @@ private:
         return -1;
     }
 
-    void paintTile(QPainter &painter, const QRectF &rect, const PhotoItem &photo)
+    void paintTile(QPainter &painter, const QRectF &cell, const PhotoItem &photo)
     {
-        painter.fillRect(rect, QColor(0x3c, 0x3c, 0x42));
+        const Theme::Colors &c = Theme::colors();
+        const QRectF rect = cell.adjusted(1.0, 1.0, -1.0, -1.0);
+        if (rect.width() <= 0.0 || rect.height() <= 0.0)
+            return;
+        const double radius = std::min(10.0, std::min(rect.width(), rect.height()) / 2.0);
+        QPainterPath clipPath;
+        clipPath.addRoundedRect(rect, radius, radius);
+        painter.save();
+        painter.setClipPath(clipPath);
+        painter.fillRect(rect, c.surfaceAlt);
         const auto it = m_thumbnails.constFind(photo.path);
         if (it != m_thumbnails.constEnd() && !it->isNull()) {
             const QPixmap &pixmap = *it;
@@ -272,21 +286,34 @@ private:
                 std::max(rectWidth / pixmap.width(), rectHeight / pixmap.height());
             const double targetWidth = pixmap.width() * scale;
             const double targetHeight = pixmap.height() * scale;
-            painter.save();
-            painter.setClipRect(rect);
             painter.translate(rect.center());
             if (turns != 0)
                 painter.rotate(turns * 90.0);
             painter.drawPixmap(QRectF(-targetWidth / 2.0, -targetHeight / 2.0, targetWidth,
                                       targetHeight),
                                pixmap, QRectF(pixmap.rect()));
-            painter.restore();
         }
+        if (photo.isVideo) {
+            const QRectF badge(rect.left() + 7.0, rect.bottom() - 23.0, 26.0, 16.0);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor(0, 0, 0, 155));
+            painter.drawRoundedRect(badge, 5.0, 5.0);
+            QFont font = painter.font();
+            font.setPointSizeF(8.0);
+            font.setWeight(QFont::DemiBold);
+            painter.setFont(font);
+            painter.setPen(Qt::white);
+            painter.drawText(badge, Qt::AlignCenter, QStringLiteral("▶"));
+        }
+        painter.restore();
         const int index = m_indexByPath.value(photo.path, -1);
         if (m_selected.contains(index)) {
-            painter.setPen(QPen(palette().color(QPalette::Highlight), 3.0));
+            QPainterPath outlinePath;
+            outlinePath.addRoundedRect(rect.adjusted(1.5, 1.5, -1.5, -1.5),
+                                       std::max(0.0, radius - 1.5), std::max(0.0, radius - 1.5));
+            painter.setPen(QPen(c.accent, 3.0));
             painter.setBrush(Qt::NoBrush);
-            painter.drawRect(rect.adjusted(1.5, 1.5, -1.5, -1.5));
+            painter.drawPath(outlinePath);
         }
     }
 
@@ -333,6 +360,12 @@ void PhotoGridWidget::setZoomLevel(int level)
 void PhotoGridWidget::setThumbnail(const QString &path, const QPixmap &pixmap)
 {
     m_canvas->setThumbnail(path, pixmap);
+}
+
+void PhotoGridWidget::refreshTheme()
+{
+    if (m_canvas)
+        m_canvas->update();
 }
 
 QStringList PhotoGridWidget::selectedPaths() const

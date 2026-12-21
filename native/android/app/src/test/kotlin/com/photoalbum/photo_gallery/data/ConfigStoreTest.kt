@@ -32,8 +32,33 @@ class ConfigStoreTest {
         val config = store.load()
         assertNull(config.libraryPath)
         assertFalse(config.showHiddenFolders)
+        assertEquals("system", config.themeMode)
+        assertEquals("blue", config.accentColor)
         assertFalse(config.hasLibrary)
         assertFalse(config.isConfigured)
+    }
+
+    @Test
+    fun savesAndReloadsThemeAndAccent() {
+        file.writeText("""{"futureKey":42}""")
+        store.saveThemeMode("dark")
+        store.saveAccentColor("violet")
+
+        val loaded = ConfigStore(file).load()
+        assertEquals("dark", loaded.themeMode)
+        assertEquals("violet", loaded.accentColor)
+        val text = file.readText()
+        assertTrue(text.contains("\"theme\":\"dark\""))
+        assertTrue(text.contains("\"accentColor\":\"violet\""))
+        assertTrue(text.contains("\"futureKey\":42"))
+    }
+
+    @Test
+    fun loadsThemeAndAccentFromFile() {
+        file.writeText("""{"theme":"light","accentColor":"green"}""")
+        val loaded = store.load()
+        assertEquals("light", loaded.themeMode)
+        assertEquals("green", loaded.accentColor)
     }
 
     @Test

@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -46,6 +47,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -53,6 +55,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -76,6 +80,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -213,18 +218,156 @@ private data class ConfirmDialog(
     val onConfirm: () -> Unit,
 )
 
-@Composable
-fun galleryColorScheme(dark: Boolean): ColorScheme =
+enum class ThemeMode(val key: String, val label: String) {
+    System("system", "System"),
+    Light("light", "Light"),
+    Dark("dark", "Dark"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): ThemeMode = entries.firstOrNull { it.key == key } ?: System
+    }
+}
+
+enum class AccentColor(val key: String, val label: String, val swatch: Color) {
+    Blue("blue", "Blue", Color(0xFF2563EB)),
+    Violet("violet", "Violet", Color(0xFF7C3AED)),
+    Green("green", "Green", Color(0xFF059669)),
+    Amber("amber", "Amber", Color(0xFFD97706)),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): AccentColor = entries.firstOrNull { it.key == key } ?: Blue
+    }
+}
+
+private data class AccentScheme(
+    val primary: Color,
+    val onPrimary: Color,
+    val primaryContainer: Color,
+    val onPrimaryContainer: Color,
+)
+
+private fun accentScheme(dark: Boolean, accent: AccentColor): AccentScheme =
     if (dark) {
-        darkColorScheme(primary = Color(0xFFD0BCFF), secondary = Color(0xFFCCC2DC))
+        when (accent) {
+            AccentColor.Blue -> AccentScheme(
+                Color(0xFF9DB8FF), Color(0xFF0B1F44), Color(0xFF1E3255), Color(0xFFD8E3FF),
+            )
+            AccentColor.Violet -> AccentScheme(
+                Color(0xFFC4B5FD), Color(0xFF2A1A5E), Color(0xFF3B2A6E), Color(0xFFEDE9FE),
+            )
+            AccentColor.Green -> AccentScheme(
+                Color(0xFF6EE7A0), Color(0xFF05301C), Color(0xFF14432E), Color(0xFFD1FAE5),
+            )
+            AccentColor.Amber -> AccentScheme(
+                Color(0xFFFCD34D), Color(0xFF3A2600), Color(0xFF4A3611), Color(0xFFFEF3C7),
+            )
+        }
     } else {
-        lightColorScheme(primary = Color(0xFF6750A4), secondary = Color(0xFF625B71))
+        when (accent) {
+            AccentColor.Blue -> AccentScheme(
+                Color(0xFF2563EB), Color(0xFFFFFFFF), Color(0xFFDCE8FF), Color(0xFF0C2A6B),
+            )
+            AccentColor.Violet -> AccentScheme(
+                Color(0xFF7C3AED), Color(0xFFFFFFFF), Color(0xFFEDE9FE), Color(0xFF3B1D8F),
+            )
+            AccentColor.Green -> AccentScheme(
+                Color(0xFF059669), Color(0xFFFFFFFF), Color(0xFFD1FAE5), Color(0xFF064E3B),
+            )
+            AccentColor.Amber -> AccentScheme(
+                Color(0xFFD97706), Color(0xFFFFFFFF), Color(0xFFFEF3C7), Color(0xFF78350F),
+            )
+        }
     }
 
 @Composable
-fun PortaGalleryTheme(content: @Composable () -> Unit) {
+fun galleryColorScheme(dark: Boolean, accent: AccentColor = AccentColor.Blue): ColorScheme {
+    val a = accentScheme(dark, accent)
+    return if (dark) {
+        darkColorScheme(
+            primary = a.primary,
+            onPrimary = a.onPrimary,
+            primaryContainer = a.primaryContainer,
+            onPrimaryContainer = a.onPrimaryContainer,
+            secondary = Color(0xFFB9C4D8),
+            onSecondary = Color(0xFF233043),
+            secondaryContainer = Color(0xFF273548),
+            onSecondaryContainer = Color(0xFFDCE4F5),
+            background = Color(0xFF0F1115),
+            onBackground = Color(0xFFF1F3F6),
+            surface = Color(0xFF16191F),
+            onSurface = Color(0xFFF1F3F6),
+            surfaceVariant = Color(0xFF20242C),
+            onSurfaceVariant = Color(0xFF9AA3B2),
+            outline = Color(0xFF343A45),
+            outlineVariant = Color(0xFF272C35),
+            error = Color(0xFFFFB4AB),
+            onError = Color(0xFF690005),
+            errorContainer = Color(0xFF5C1A1A),
+            onErrorContainer = Color(0xFFFFDAD6),
+        )
+    } else {
+        lightColorScheme(
+            primary = a.primary,
+            onPrimary = a.onPrimary,
+            primaryContainer = a.primaryContainer,
+            onPrimaryContainer = a.onPrimaryContainer,
+            secondary = Color(0xFF4B5B72),
+            onSecondary = Color(0xFFFFFFFF),
+            secondaryContainer = Color(0xFFE6ECF5),
+            onSecondaryContainer = Color(0xFF1B2738),
+            background = Color(0xFFF5F6F8),
+            onBackground = Color(0xFF111827),
+            surface = Color(0xFFFFFFFF),
+            onSurface = Color(0xFF111827),
+            surfaceVariant = Color(0xFFEDF0F4),
+            onSurfaceVariant = Color(0xFF6B7280),
+            outline = Color(0xFFD8DDE6),
+            outlineVariant = Color(0xFFE5E8EE),
+            error = Color(0xFFDC2626),
+            onError = Color(0xFFFFFFFF),
+            errorContainer = Color(0xFFFEE2E2),
+            onErrorContainer = Color(0xFF7F1D1D),
+        )
+    }
+}
+
+private val GalleryTypography = Typography(
+    titleLarge = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 20.sp, letterSpacing = (-0.2).sp),
+    titleMedium = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 16.sp),
+    titleSmall = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 14.sp),
+    bodyLarge = TextStyle(fontSize = 15.sp),
+    bodyMedium = TextStyle(fontSize = 14.sp),
+    bodySmall = TextStyle(fontSize = 12.sp),
+    labelLarge = TextStyle(fontWeight = FontWeight.Medium, fontSize = 13.sp),
+    labelMedium = TextStyle(fontWeight = FontWeight.Medium, fontSize = 12.sp),
+    labelSmall = TextStyle(fontWeight = FontWeight.Medium, fontSize = 11.sp),
+)
+
+private val GalleryShapes = Shapes(
+    extraSmall = RoundedCornerShape(6.dp),
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(14.dp),
+    large = RoundedCornerShape(20.dp),
+    extraLarge = RoundedCornerShape(28.dp),
+)
+
+@Composable
+fun PortaGalleryTheme(
+    themeMode: ThemeMode = ThemeMode.System,
+    accent: AccentColor = AccentColor.Blue,
+    content: @Composable () -> Unit,
+) {
+    val dark = when (themeMode) {
+        ThemeMode.System -> isSystemInDarkTheme()
+        ThemeMode.Light -> false
+        ThemeMode.Dark -> true
+    }
     MaterialTheme(
-        colorScheme = galleryColorScheme(isSystemInDarkTheme()),
+        colorScheme = galleryColorScheme(dark, accent),
+        typography = GalleryTypography,
+        shapes = GalleryShapes,
         content = content,
     )
 }
@@ -270,6 +413,8 @@ fun GalleryScreen(viewModel: GalleryViewModel = viewModel()) {
                 onBack = { screen = "gallery" },
                 onSetLibraryPath = viewModel::setLibraryPath,
                 onToggleHidden = viewModel::setShowHiddenFolders,
+                onSetThemeMode = viewModel::setThemeMode,
+                onSetAccentColor = viewModel::setAccentColor,
                 onBackupReport = { viewModel.exportBackupReport() },
                 onDismissReport = viewModel::clearBackupReport,
                 onRescan = viewModel::rescan,
@@ -398,9 +543,13 @@ internal fun GalleryContent(
 
     Scaffold(
         modifier = modifier,
+        containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                ),
                 navigationIcon = {
                     if (isDetail) {
                         CompactAction(
@@ -558,7 +707,10 @@ internal fun GalleryContent(
                     },
                 )
             } else if (!isDetail) {
-                NavigationBar {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 0.dp,
+                ) {
                     for (tab in GalleryTab.values()) {
                         NavigationBarItem(
                             selected = state.tab == tab,
@@ -783,12 +935,19 @@ private fun CompactAction(
 ) {
     Box(
         modifier = Modifier
+            .clip(RoundedCornerShape(50))
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 10.dp)
+            .padding(horizontal = 10.dp, vertical = 7.dp)
             .testTag(tag),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text = text, color = color, fontSize = fontSize.sp, maxLines = 1)
+        Text(
+            text = text,
+            color = color,
+            fontSize = fontSize.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
     }
 }
 
@@ -825,7 +984,12 @@ private fun SelectionBar(
     onDownload: () -> Unit,
     onTrash: () -> Unit,
 ) {
-    Surface(modifier = Modifier.fillMaxWidth().testTag(GridTestTags.SELECTION_BAR), tonalElevation = 4.dp) {
+    Surface(
+        modifier = Modifier.fillMaxWidth().testTag(GridTestTags.SELECTION_BAR),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+    ) {
         FlowRow(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.Center,
@@ -871,17 +1035,22 @@ private fun EmptyState(state: GalleryUiState) {
         else -> "No photos here yet"
     }
     Column(
-        modifier = Modifier.fillMaxSize().testTag(GridTestTags.EMPTY),
+        modifier = Modifier.fillMaxSize().padding(24.dp).testTag(GridTestTags.EMPTY),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(text)
+        Text(
+            text = text,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 16.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
         if (state.tab == GalleryTab.FAVORITES) {
             Spacer(Modifier.height(6.dp))
             Text(
                 text = "Tap the heart icon on any photo to add it here.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 12.sp,
+                fontSize = 13.sp,
             )
         }
     }
@@ -937,9 +1106,9 @@ private fun AlbumsAndCollections(
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = 140.dp),
         modifier = Modifier.fillMaxSize().testTag(GridTestTags.ALBUM_GRID),
-        contentPadding = PaddingValues(8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (collections.isNotEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel("Collections") }
@@ -999,8 +1168,9 @@ private fun AlbumCard(album: Album, coverThumbnail: File?, onClick: () -> Unit) 
     Box(
         modifier = Modifier
             .aspectRatio(0.85f)
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF333333))
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .testTag(GridTestTags.ALBUM_CARD),
     ) {
@@ -1027,7 +1197,7 @@ private fun AlbumCard(album: Album, coverThumbnail: File?, onClick: () -> Unit) 
             Text(
                 text = "▤",
                 modifier = Modifier.align(Alignment.Center),
-                color = Color.White.copy(alpha = 0.5f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                 fontSize = 40.sp,
             )
         }
@@ -1268,9 +1438,9 @@ private fun DateHeader(label: String) {
     ) {
         Text(
             text = label,
-            color = MaterialTheme.colorScheme.primary,
+            color = MaterialTheme.colorScheme.onSurface,
             fontWeight = FontWeight.SemiBold,
-            fontSize = 13.sp,
+            fontSize = 14.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -1321,10 +1491,18 @@ private fun PhotoTile(
     onLongClick: () -> Unit,
     modifier: Modifier,
 ) {
+    val shape = RoundedCornerShape(12.dp)
     BoxWithConstraints(
         modifier = modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(Color(0xFF2A2A2E))
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .then(
+                if (selected) {
+                    Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape)
+                } else {
+                    Modifier
+                },
+            )
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .testTag(GridTestTags.TILE),
         contentAlignment = Alignment.Center,
@@ -1358,7 +1536,7 @@ private fun PhotoTile(
         } else {
             Text(
                 text = if (photo.isVideo) "▶" else "…",
-                color = Color.White.copy(alpha = 0.54f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                 fontSize = 14.sp,
             )
         }
@@ -1367,26 +1545,30 @@ private fun PhotoTile(
                 text = "VIDEO",
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(3.dp)
-                    .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(3.dp))
-                    .padding(horizontal = 3.dp),
+                    .padding(6.dp)
+                    .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(5.dp))
+                    .padding(horizontal = 5.dp, vertical = 2.dp),
                 color = Color.White,
                 fontSize = 8.sp,
                 fontWeight = FontWeight.SemiBold,
             )
         }
         if (selected) {
-            Text(
-                text = "✓",
+            Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(3.dp)
-                    .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 4.dp),
-                color = MaterialTheme.colorScheme.onPrimary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-            )
+                    .padding(6.dp)
+                    .size(20.dp)
+                    .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(50)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "✓",
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
         }
     }
 }

@@ -17,6 +17,7 @@ class LibraryModel;
 class PhotoGridWidget;
 class QAction;
 class QCheckBox;
+class QComboBox;
 class QEvent;
 class QLabel;
 class QLineEdit;
@@ -45,6 +46,8 @@ protected:
 private slots:
     void chooseLibrary();
     void setShowHidden(bool value);
+    void setThemeMode(int index);
+    void setAccentColor(int index);
     void rescan();
     void onPhotosChanged(const QVector<PhotoItem> &photos);
     void onGridPhotoActivated(int index);
@@ -105,6 +108,8 @@ private:
     void applyZoom(int level);
     void updateStatus();
     void updateGridHeader();
+    void updateSelectionActions();
+    void applyThemeToWidgets();
 
     DiagnosticLog m_diagnostics;
     ConfigStore m_config;
@@ -137,6 +142,8 @@ private:
     QLabel *m_settingsPath = nullptr;
     QLabel *m_settingsStats = nullptr;
     QCheckBox *m_settingsHidden = nullptr;
+    QComboBox *m_settingsTheme = nullptr;
+    QComboBox *m_settingsAccent = nullptr;
     QLabel *m_settingsLogPath = nullptr;
     QPushButton *m_settingsCopyLogButton = nullptr;
     MapView *m_mapView = nullptr;

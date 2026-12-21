@@ -84,6 +84,8 @@ data class GalleryUiState(
     val selectionMode: Boolean = false,
     val selectedPaths: Set<String> = emptySet(),
     val showHiddenFolders: Boolean = false,
+    val themeMode: ThemeMode = ThemeMode.System,
+    val accentColor: AccentColor = AccentColor.Blue,
     val driveMissing: Boolean = false,
     val duplicateGroups: List<List<PhotoItem>> = emptyList(),
     val duplicatesScanning: Boolean = false,
@@ -224,6 +226,8 @@ class GalleryViewModel @JvmOverloads constructor(
                     current.copy(
                         libraryPath = config.libraryPath,
                         showHiddenFolders = config.showHiddenFolders,
+                        themeMode = ThemeMode.fromKey(config.themeMode),
+                        accentColor = AccentColor.fromKey(config.accentColor),
                         rotationTurns = rotations,
                         favoritePaths = favorites,
                         dateOverrides = overrides,
@@ -1199,6 +1203,26 @@ class GalleryViewModel @JvmOverloads constructor(
             }
             val rootPath = _state.value.libraryPath ?: return@launchIo
             rescanBlocking(rootPath)
+        }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        mainHandler.post { _state.update { it.copy(themeMode = mode) } }
+        launchIo {
+            try {
+                configStore.saveThemeMode(mode.key)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun setAccentColor(accent: AccentColor) {
+        mainHandler.post { _state.update { it.copy(accentColor = accent) } }
+        launchIo {
+            try {
+                configStore.saveAccentColor(accent.key)
+            } catch (_: Exception) {
+            }
         }
     }
 

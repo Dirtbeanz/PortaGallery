@@ -3,6 +3,7 @@
 #include "diagnostics.h"
 #include "libraryops.h"
 #include "photoinfo.h"
+#include "theme.h"
 #include "videoplayer.h"
 #include "videowidget.h"
 
@@ -77,9 +78,9 @@ void ImageView::clampOffset()
 void ImageView::paintEvent(QPaintEvent *)
 {
     QPainter painter(this);
-    painter.fillRect(rect(), QColor(24, 24, 28));
+    painter.fillRect(rect(), QColor(0x0c, 0x0d, 0x10));
     if (m_image.isNull()) {
-        painter.setPen(QColor(190, 190, 200));
+        painter.setPen(QColor(0x9c, 0xa3, 0xaf));
         painter.drawText(rect(), Qt::AlignCenter | Qt::TextWordWrap, m_message);
         return;
     }
@@ -179,6 +180,7 @@ ViewerDialog::ViewerDialog(QVector<PhotoItem> items, int startIndex, const QStri
     setWindowTitle(QStringLiteral("PortaGallery Viewer"));
     resize(1200, 800);
     setModal(true);
+    setStyleSheet(Theme::viewerStyleSheet());
     m_state.setIndex(startIndex);
 
     if (m_db && m_db->isOpen()) {
@@ -190,25 +192,31 @@ ViewerDialog::ViewerDialog(QVector<PhotoItem> items, int startIndex, const QStri
     }
 
     auto *root = new QVBoxLayout(this);
-    auto *top = new QHBoxLayout();
-    auto *previous = new QPushButton(QStringLiteral("◀ Previous"), this);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
+    auto *topBar = new QWidget(this);
+    auto *top = new QHBoxLayout(topBar);
+    top->setContentsMargins(12, 10, 12, 10);
+    top->setSpacing(6);
+    auto *previous = new QPushButton(QStringLiteral("◀ Previous"), topBar);
     previous->setToolTip(QStringLiteral("Previous photo (Left)"));
-    auto *next = new QPushButton(QStringLiteral("Next ▶"), this);
+    auto *next = new QPushButton(QStringLiteral("Next ▶"), topBar);
     next->setToolTip(QStringLiteral("Next photo (Right)"));
-    m_counter = new QLabel(this);
-    m_zoomLabel = new QLabel(this);
-    m_favoriteButton = new QPushButton(this);
+    m_counter = new QLabel(topBar);
+    m_zoomLabel = new QLabel(topBar);
+    m_favoriteButton = new QPushButton(topBar);
     m_favoriteButton->setToolTip(QStringLiteral("Toggle favorite (F)"));
-    auto *rotateLeft = new QPushButton(QStringLiteral("⟲ Rotate left"), this);
+    auto *rotateLeft = new QPushButton(QStringLiteral("⟲ Rotate left"), topBar);
     rotateLeft->setToolTip(QStringLiteral("Rotate left (Shift+R)"));
-    auto *rotateRight = new QPushButton(QStringLiteral("⟳ Rotate right"), this);
+    auto *rotateRight = new QPushButton(QStringLiteral("⟳ Rotate right"), topBar);
     rotateRight->setToolTip(QStringLiteral("Rotate right (R)"));
-    auto *trash = new QPushButton(QStringLiteral("Trash"), this);
+    auto *trash = new QPushButton(QStringLiteral("Trash"), topBar);
     trash->setToolTip(QStringLiteral("Move to trash (Delete)"));
-    m_openExternalButton = new QPushButton(QStringLiteral("Open with system player"), this);
+    trash->setProperty("danger", true);
+    m_openExternalButton = new QPushButton(QStringLiteral("Open with system player"), topBar);
     m_openExternalButton->setToolTip(QStringLiteral("Open this video in mpv, VLC, or another system player"));
     m_openExternalButton->setVisible(false);
-    auto *close = new QPushButton(QStringLiteral("Close"), this);
+    auto *close = new QPushButton(QStringLiteral("Close"), topBar);
     close->setToolTip(QStringLiteral("Close viewer (Esc)"));
     for (QPushButton *button : {previous, next, m_favoriteButton, rotateLeft, rotateRight, trash,
                                 m_openExternalButton, close})
@@ -226,9 +234,11 @@ ViewerDialog::ViewerDialog(QVector<PhotoItem> items, int startIndex, const QStri
     top->addWidget(trash);
     top->addWidget(m_openExternalButton);
     top->addWidget(close);
-    root->addLayout(top);
+    root->addWidget(topBar);
 
     auto *body = new QHBoxLayout();
+    body->setContentsMargins(0, 0, 0, 0);
+    body->setSpacing(0);
     m_mediaStack = new QStackedWidget(this);
     m_view = new ImageView(m_mediaStack);
     m_video = new VideoPlayerWidget(m_diagnostics, m_mediaStack);
@@ -236,10 +246,13 @@ ViewerDialog::ViewerDialog(QVector<PhotoItem> items, int startIndex, const QStri
     m_mediaStack->addWidget(m_video);
     body->addWidget(m_mediaStack, 1);
     auto *infoPanel = new QWidget(this);
+    infoPanel->setObjectName(QStringLiteral("viewerPanel"));
+    infoPanel->setAttribute(Qt::WA_StyledBackground, true);
     infoPanel->setMinimumWidth(260);
     infoPanel->setMaximumWidth(300);
     auto *infoLayout = new QVBoxLayout(infoPanel);
-    infoLayout->setContentsMargins(8, 8, 8, 8);
+    infoLayout->setContentsMargins(14, 14, 14, 12);
+    infoLayout->setSpacing(8);
     m_info = new QLabel(infoPanel);
     m_info->setTextFormat(Qt::RichText);
     m_info->setWordWrap(true);
@@ -260,7 +273,7 @@ ViewerDialog::ViewerDialog(QVector<PhotoItem> items, int startIndex, const QStri
         "←/→: previous/next · Home/End: first/last · Space: play/pause (video) · +/- or wheel: zoom · "
         "0 or double-click: fit · R: rotate right · Shift+R: rotate left · F: favorite · Delete: trash · Esc: close"), this);
     hint->setWordWrap(true);
-    hint->setStyleSheet(QStringLiteral("color: #888; padding: 4px;"));
+    hint->setObjectName(QStringLiteral("viewerHint"));
     root->addWidget(hint);
 
     connect(previous, &QPushButton::clicked, this, [this] { navigate(-1); });

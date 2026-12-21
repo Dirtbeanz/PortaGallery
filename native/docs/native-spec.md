@@ -50,12 +50,16 @@ Compatible JSON object. Keep unknown keys when writing.
 ```json
 {
   "libraryPath": "/path/to/photos",
-  "showHiddenFolders": false
+  "showHiddenFolders": false,
+  "theme": "system",
+  "accentColor": "blue"
 }
 ```
 
 - `libraryPath`: the selected library root. Missing or empty means not set.
 - `showHiddenFolders`: default `false`.
+- `theme`: `system` (default), `light`, or `dark`.
+- `accentColor`: `blue` (default), `violet`, `green`, or `amber`.
 - Write atomically: write a temp file in the same folder, then rename it.
 
 ### 3.3 SQLite schema

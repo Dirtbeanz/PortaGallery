@@ -13,6 +13,8 @@ class TestConfigStore : public QObject {
 private slots:
     void missingFileGivesDefaults();
     void savesAndLoadsAndKeepsUnknownKeys();
+    void savesAndLoadsThemeAndAccent();
+    void loadsThemeAndAccentFromFile();
     void missingLibraryFolderIsNotConfigured();
 };
 
@@ -25,6 +27,8 @@ void TestConfigStore::missingFileGivesDefaults()
     QVERIFY(!store.hasLibrary());
     QVERIFY(store.libraryPath.isEmpty());
     QVERIFY(!store.showHiddenFolders);
+    QCOMPARE(store.theme, QStringLiteral("system"));
+    QCOMPARE(store.accentColor, QStringLiteral("blue"));
 }
 
 void TestConfigStore::savesAndLoadsAndKeepsUnknownKeys()
@@ -54,6 +58,48 @@ void TestConfigStore::savesAndLoadsAndKeepsUnknownKeys()
     QCOMPARE(obj.value("libraryPath").toString(), temp.path());
     QVERIFY(obj.value("showHiddenFolders").toBool());
     QVERIFY(QDir(temp.path()).entryList(QDir::Files).contains("config.json"));
+}
+
+void TestConfigStore::savesAndLoadsThemeAndAccent()
+{
+    QTemporaryDir temp;
+    const QString path = QDir(temp.path()).filePath("config.json");
+    {
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(R"({"futureKey":42})");
+    }
+    ConfigStore store(path);
+    store.load();
+    QVERIFY(store.saveTheme(QStringLiteral("dark")));
+    QVERIFY(store.saveAccentColor(QStringLiteral("violet")));
+
+    ConfigStore again(path);
+    again.load();
+    QCOMPARE(again.theme, QStringLiteral("dark"));
+    QCOMPARE(again.accentColor, QStringLiteral("violet"));
+
+    QFile f(path);
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    const QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
+    QCOMPARE(obj.value(QStringLiteral("theme")).toString(), QStringLiteral("dark"));
+    QCOMPARE(obj.value(QStringLiteral("accentColor")).toString(), QStringLiteral("violet"));
+    QCOMPARE(obj.value(QStringLiteral("futureKey")).toInt(), 42);
+}
+
+void TestConfigStore::loadsThemeAndAccentFromFile()
+{
+    QTemporaryDir temp;
+    const QString path = QDir(temp.path()).filePath("config.json");
+    {
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(R"({"libraryPath":"/photos","theme":"light","accentColor":"amber"})");
+    }
+    ConfigStore store(path);
+    store.load();
+    QCOMPARE(store.theme, QStringLiteral("light"));
+    QCOMPARE(store.accentColor, QStringLiteral("amber"));
 }
 
 void TestConfigStore::missingLibraryFolderIsNotConfigured()

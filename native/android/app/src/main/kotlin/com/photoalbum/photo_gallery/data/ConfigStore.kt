@@ -15,6 +15,8 @@ import kotlinx.serialization.json.jsonPrimitive
 data class GalleryConfig(
     val libraryPath: String? = null,
     val showHiddenFolders: Boolean = false,
+    val themeMode: String = "system",
+    val accentColor: String = "blue",
 ) {
     val hasLibrary: Boolean
         get() = !libraryPath.isNullOrBlank()
@@ -30,7 +32,14 @@ class ConfigStore(private val file: File) {
         val root = loadObject()
         val libraryPath = (root["libraryPath"] as? JsonPrimitive)?.contentOrNull
         val showHidden = (root["showHiddenFolders"] as? JsonPrimitive)?.booleanOrNull ?: false
-        return GalleryConfig(libraryPath = libraryPath, showHiddenFolders = showHidden)
+        val themeMode = (root["theme"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: "system"
+        val accentColor = (root["accentColor"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: "blue"
+        return GalleryConfig(
+            libraryPath = libraryPath,
+            showHiddenFolders = showHidden,
+            themeMode = themeMode,
+            accentColor = accentColor,
+        )
     }
 
     fun saveLibraryPath(path: String) {
@@ -42,6 +51,18 @@ class ConfigStore(private val file: File) {
     fun saveShowHiddenFolders(value: Boolean) {
         val root = loadObject().toMutableMap()
         root["showHiddenFolders"] = JsonPrimitive(value)
+        writeObject(JsonObject(root))
+    }
+
+    fun saveThemeMode(value: String) {
+        val root = loadObject().toMutableMap()
+        root["theme"] = JsonPrimitive(value)
+        writeObject(JsonObject(root))
+    }
+
+    fun saveAccentColor(value: String) {
+        val root = loadObject().toMutableMap()
+        root["accentColor"] = JsonPrimitive(value)
         writeObject(JsonObject(root))
     }
 

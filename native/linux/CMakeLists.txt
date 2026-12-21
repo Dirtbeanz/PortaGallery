@@ -70,6 +70,8 @@ qt_add_executable(portagallery
     src/mapview.cpp
     src/photogridview.h
     src/photogridview.cpp
+    src/theme.h
+    src/theme.cpp
     src/viewerwidget.h
     src/viewerwidget.cpp
     src/videowidget.h

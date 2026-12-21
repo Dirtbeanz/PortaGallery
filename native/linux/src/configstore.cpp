@@ -45,6 +45,10 @@ void ConfigStore::load()
     libraryPath = pathValue.isString() ? pathValue.toString() : QString();
     isConfigured = !libraryPath.trimmed().isEmpty() && QDir(libraryPath).exists();
     showHiddenFolders = map.value(QStringLiteral("showHiddenFolders")).toBool(false);
+    const QString themeValue = map.value(QStringLiteral("theme")).toString();
+    theme = themeValue.isEmpty() ? QStringLiteral("system") : themeValue;
+    const QString accentValue = map.value(QStringLiteral("accentColor")).toString();
+    accentColor = accentValue.isEmpty() ? QStringLiteral("blue") : accentValue;
 }
 
 bool ConfigStore::saveLibraryPath(const QString &path)
@@ -61,5 +65,21 @@ bool ConfigStore::saveShowHiddenFolders(bool value)
     showHiddenFolders = value;
     QJsonObject map = loadMap();
     map.insert(QStringLiteral("showHiddenFolders"), value);
+    return saveMap(map);
+}
+
+bool ConfigStore::saveTheme(const QString &value)
+{
+    theme = value;
+    QJsonObject map = loadMap();
+    map.insert(QStringLiteral("theme"), value);
+    return saveMap(map);
+}
+
+bool ConfigStore::saveAccentColor(const QString &value)
+{
+    accentColor = value;
+    QJsonObject map = loadMap();
+    map.insert(QStringLiteral("accentColor"), value);
     return saveMap(map);
 }

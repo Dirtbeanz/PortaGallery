@@ -1,5 +1,6 @@
 package com.photoalbum.photo_gallery.ui.duplicates
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -23,6 +25,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -71,8 +74,12 @@ internal fun DuplicatesContent(
 
     Scaffold(
         modifier = modifier,
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                ),
                 navigationIcon = {
                     Box(
                         modifier = Modifier.clickable(onClick = actions.onBack)
@@ -93,7 +100,12 @@ internal fun DuplicatesContent(
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             if (state.duplicateSelected.isNotEmpty()) {
-                Surface(tonalElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -142,46 +154,51 @@ internal fun DuplicatesContent(
 
                 else -> LazyColumn(
                     modifier = Modifier.fillMaxSize().testTag(DuplicatesTestTags.LIST),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(8.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
                 ) {
                     items(state.duplicateGroups, key = { group -> group.first().path }) { group ->
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
                                 .testTag(DuplicatesTestTags.GROUP),
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         ) {
-                            Text(
-                                text = "${group.size} copies · ${PhotoInfo.sizeLabel(group.first().sizeBytes)}",
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                            )
-                            for (photo in group) {
-                                val selected = photo.path in state.duplicateSelected
-                                Row(
-                                    modifier = Modifier.fillMaxWidth()
-                                        .clickable { actions.onToggle(photo.path) }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                        .testTag(DuplicatesTestTags.ITEM),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            text = photo.name,
-                                            fontSize = 13.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = photo.album.ifEmpty { "Photos" },
-                                            fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                Text(
+                                    text = "${group.size} copies · ${PhotoInfo.sizeLabel(group.first().sizeBytes)}",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                )
+                                for (photo in group) {
+                                    val selected = photo.path in state.duplicateSelected
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth()
+                                            .clickable { actions.onToggle(photo.path) }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            .testTag(DuplicatesTestTags.ITEM),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                text = photo.name,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = photo.album.ifEmpty { "Photos" },
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Checkbox(checked = selected, onCheckedChange = null)
                                     }
-                                    Spacer(Modifier.width(8.dp))
-                                    Checkbox(checked = selected, onCheckedChange = null)
                                 }
                             }
                         }

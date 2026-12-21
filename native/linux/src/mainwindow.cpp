@@ -8,6 +8,7 @@
 #include "mediatypes.h"
 #include "report.h"
 #include "shortcuts.h"
+#include "theme.h"
 #include "transfer.h"
 #include "libraryops.h"
 #include "organize.h"
@@ -19,6 +20,7 @@
 #include <QActionGroup>
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QColor>
 #include <QDateTime>
 #include <QDesktopServices>
@@ -94,10 +96,16 @@ QWidget *makeListPage(QWidget *parent, QListWidget *&list, const QString &hint,
 {
     auto *page = new QWidget(parent);
     auto *layout = new QVBoxLayout(page);
-    layout->addWidget(new QLabel(hint, page));
+    layout->setContentsMargins(16, 14, 16, 16);
+    layout->setSpacing(10);
+    auto *hintLabel = new QLabel(hint, page);
+    hintLabel->setProperty("hint", true);
+    hintLabel->setWordWrap(true);
+    layout->addWidget(hintLabel);
     list = new QListWidget(page);
     layout->addWidget(list, 1);
     auto *row = new QHBoxLayout();
+    row->setSpacing(8);
     for (const auto &button : buttons) {
         auto *b = new QPushButton(button.first, page);
         b->setFocusPolicy(Qt::NoFocus);
@@ -131,8 +139,21 @@ MainWindow::MainWindow(QWidget *parent)
     auto *central = new QWidget(this);
     auto *rootLayout = new QVBoxLayout(central);
     rootLayout->setContentsMargins(0, 0, 0, 0);
+    rootLayout->setSpacing(0);
 
-    m_tabs = new QTabBar(central);
+    auto *topBar = new QWidget(central);
+    auto *topBarLayout = new QHBoxLayout(topBar);
+    topBarLayout->setContentsMargins(16, 8, 16, 2);
+    topBarLayout->setSpacing(10);
+    auto *brand = new QLabel(QStringLiteral("PortaGallery"), topBar);
+    brand->setObjectName(QStringLiteral("brandLabel"));
+    topBarLayout->addWidget(brand);
+
+    m_tabs = new QTabBar(topBar);
+    m_tabs->setObjectName(QStringLiteral("mainTabs"));
+    m_tabs->setDrawBase(false);
+    m_tabs->setExpanding(false);
+    m_tabs->setUsesScrollButtons(false);
     m_tabs->addTab(QStringLiteral("Photos"));
     m_tabs->addTab(QStringLiteral("Albums"));
     m_tabs->addTab(QStringLiteral("Collections"));
@@ -141,11 +162,12 @@ MainWindow::MainWindow(QWidget *parent)
     m_tabs->addTab(QStringLiteral("Duplicates"));
     m_tabs->addTab(QStringLiteral("Map"));
     m_tabs->addTab(QStringLiteral("Settings"));
-    rootLayout->addWidget(m_tabs);
+    topBarLayout->addWidget(m_tabs, 1);
+    rootLayout->addWidget(topBar);
 
     m_driveBanner = new QPushButton(QStringLiteral("Storage drive not connected. Click to retry."), central);
+    m_driveBanner->setObjectName(QStringLiteral("driveBanner"));
     m_driveBanner->setFocusPolicy(Qt::NoFocus);
-    m_driveBanner->setStyleSheet(QStringLiteral("QPushButton { background: #b3261e; color: white; text-align: left; padding: 8px; border: none; }"));
     m_driveBanner->setVisible(false);
     rootLayout->addWidget(m_driveBanner);
 
@@ -155,12 +177,16 @@ MainWindow::MainWindow(QWidget *parent)
     // Page 0: photo grid (all photos, album detail, or collection detail).
     auto *gridPage = new QWidget(central);
     auto *gridLayout = new QVBoxLayout(gridPage);
-    gridLayout->setContentsMargins(0, 0, 0, 0);
+    gridLayout->setContentsMargins(16, 10, 16, 10);
+    gridLayout->setSpacing(10);
     auto *header = new QHBoxLayout();
+    header->setSpacing(8);
     m_backButton = new QPushButton(QStringLiteral("← Back"), gridPage);
     m_backButton->setFocusPolicy(Qt::NoFocus);
+    m_backButton->setProperty("flat", true);
     m_backButton->setVisible(false);
     m_viewTitle = new QLabel(gridPage);
+    m_viewTitle->setObjectName(QStringLiteral("pageTitle"));
     m_contextAction = new QPushButton(QStringLiteral("Add to Collection..."), gridPage);
     m_contextAction->setFocusPolicy(Qt::NoFocus);
     header->addWidget(m_backButton);
@@ -170,10 +196,11 @@ MainWindow::MainWindow(QWidget *parent)
     gridLayout->addLayout(header);
 
     auto *tools = new QHBoxLayout();
+    tools->setSpacing(8);
     m_searchEdit = new QLineEdit(gridPage);
     m_searchEdit->setPlaceholderText(QStringLiteral("Search photos..."));
     m_searchEdit->setClearButtonEnabled(true);
-    m_searchEdit->setMaximumWidth(260);
+    m_searchEdit->setMaximumWidth(280);
     m_searchEdit->installEventFilter(this);
     tools->addWidget(m_searchEdit);
     tools->addStretch(1);
@@ -183,11 +210,16 @@ MainWindow::MainWindow(QWidget *parent)
     m_albumRenameButton = new QPushButton(QStringLiteral("Rename Album..."), gridPage);
     m_albumDissolveButton = new QPushButton(QStringLiteral("Dissolve Album"), gridPage);
     m_albumDeleteButton = new QPushButton(QStringLiteral("Delete Album and Photos"), gridPage);
+    m_trashSelectedButton->setProperty("danger", true);
+    m_albumDeleteButton->setProperty("danger", true);
     for (QPushButton *button : {m_favoriteSelectedButton, m_moveSelectedButton, m_trashSelectedButton,
                                 m_albumRenameButton, m_albumDissolveButton, m_albumDeleteButton}) {
         button->setFocusPolicy(Qt::NoFocus);
         tools->addWidget(button);
     }
+    m_favoriteSelectedButton->setVisible(false);
+    m_moveSelectedButton->setVisible(false);
+    m_trashSelectedButton->setVisible(false);
     gridLayout->addLayout(tools);
 
     m_grid = new PhotoGridWidget(gridPage);
@@ -195,7 +227,8 @@ MainWindow::MainWindow(QWidget *parent)
 
     auto *zoomRow = new QWidget(gridPage);
     auto *zoomLayout = new QHBoxLayout(zoomRow);
-    zoomLayout->setContentsMargins(8, 4, 8, 4);
+    zoomLayout->setContentsMargins(0, 2, 0, 0);
+    zoomLayout->setSpacing(6);
     m_sortButton = new QPushButton(zoomRow);
     m_sortButton->setFocusPolicy(Qt::NoFocus);
     auto *sortMenu = new QMenu(m_sortButton);
@@ -215,8 +248,10 @@ MainWindow::MainWindow(QWidget *parent)
     m_sortButton->setMenu(sortMenu);
     updateSortButton();
     zoomLayout->addWidget(m_sortButton);
-    zoomLayout->addSpacing(12);
-    zoomLayout->addWidget(new QLabel(QStringLiteral("Zoom"), zoomRow));
+    zoomLayout->addSpacing(8);
+    auto *zoomLabel = new QLabel(QStringLiteral("Zoom"), zoomRow);
+    zoomLabel->setProperty("muted", true);
+    zoomLayout->addWidget(zoomLabel);
     m_zoom = new QSlider(Qt::Horizontal, zoomRow);
     m_zoom->setRange(ZoomLevels::Min, ZoomLevels::Max);
     m_zoom->setValue(ZoomLevels::Default);
@@ -245,16 +280,24 @@ MainWindow::MainWindow(QWidget *parent)
     {
         auto *page = new QWidget(central);
         auto *layout = new QVBoxLayout(page);
-        layout->addWidget(new QLabel(QStringLiteral("Duplicate photos. Photos with the same size, start, and end are grouped. The first copy in each group stays unchecked."), page));
+        layout->setContentsMargins(16, 14, 16, 16);
+        layout->setSpacing(10);
+        auto *dupHint = new QLabel(QStringLiteral("Duplicate photos. Photos with the same size, start, and end are grouped. The first copy in each group stays unchecked."), page);
+        dupHint->setProperty("hint", true);
+        dupHint->setWordWrap(true);
+        layout->addWidget(dupHint);
         m_duplicatesStatus = new QLabel(page);
+        m_duplicatesStatus->setProperty("muted", true);
         layout->addWidget(m_duplicatesStatus);
         m_duplicatesList = new QListWidget(page);
         layout->addWidget(m_duplicatesList, 1);
         auto *row = new QHBoxLayout();
+        row->setSpacing(8);
         m_duplicatesRescanButton = new QPushButton(QStringLiteral("Rescan"), page);
         m_duplicatesTrashButton = new QPushButton(QStringLiteral("Move Selected to Trash"), page);
         m_duplicatesRescanButton->setFocusPolicy(Qt::NoFocus);
         m_duplicatesTrashButton->setFocusPolicy(Qt::NoFocus);
+        m_duplicatesTrashButton->setProperty("danger", true);
         row->addWidget(m_duplicatesRescanButton);
         row->addWidget(m_duplicatesTrashButton);
         row->addStretch(1);
@@ -265,10 +308,14 @@ MainWindow::MainWindow(QWidget *parent)
     {
         auto *page = new QWidget(central);
         auto *layout = new QVBoxLayout(page);
+        layout->setContentsMargins(16, 14, 16, 16);
+        layout->setSpacing(10);
         auto *row = new QHBoxLayout();
+        row->setSpacing(8);
         m_mapRescanButton = new QPushButton(QStringLiteral("Rescan"), page);
         m_mapRescanButton->setFocusPolicy(Qt::NoFocus);
         m_mapStatus = new QLabel(page);
+        m_mapStatus->setProperty("muted", true);
         row->addWidget(m_mapRescanButton);
         row->addWidget(m_mapStatus, 1);
         layout->addLayout(row);
@@ -277,6 +324,7 @@ MainWindow::MainWindow(QWidget *parent)
         layout->addWidget(m_mapView, 1);
         m_mapEmpty = new QLabel(QStringLiteral("No photos with location data"), page);
         m_mapEmpty->setAlignment(Qt::AlignCenter);
+        m_mapEmpty->setProperty("muted", true);
         layout->addWidget(m_mapEmpty, 1);
         m_pages->addWidget(page);
     }
@@ -284,16 +332,17 @@ MainWindow::MainWindow(QWidget *parent)
     {
         auto *page = new QWidget(central);
         auto *pageLayout = new QVBoxLayout(page);
+        pageLayout->setContentsMargins(16, 10, 16, 16);
         auto *scroll = new QScrollArea(page);
         scroll->setWidgetResizable(true);
         auto *content = new QWidget(scroll);
         auto *layout = new QVBoxLayout(content);
+        layout->setContentsMargins(0, 0, 10, 12);
+        layout->setSpacing(8);
         layout->setAlignment(Qt::AlignTop);
         const auto heading = [&](const QString &text) {
             auto *label = new QLabel(text, content);
-            QFont font = label->font();
-            font.setBold(true);
-            label->setFont(font);
+            label->setObjectName(QStringLiteral("sectionHeader"));
             layout->addWidget(label);
         };
         const auto addButton = [&](const QString &text, const std::function<void()> &action) {
@@ -302,6 +351,30 @@ MainWindow::MainWindow(QWidget *parent)
             connect(button, &QPushButton::clicked, this, action);
             layout->addWidget(button);
         };
+
+        heading(QStringLiteral("Appearance"));
+        auto *themeRow = new QHBoxLayout();
+        auto *themeLabel = new QLabel(QStringLiteral("Theme"), content);
+        themeLabel->setMinimumWidth(78);
+        m_settingsTheme = new QComboBox(content);
+        m_settingsTheme->addItems({QStringLiteral("System"), QStringLiteral("Light"),
+                                   QStringLiteral("Dark")});
+        m_settingsTheme->setFocusPolicy(Qt::NoFocus);
+        connect(m_settingsTheme, &QComboBox::currentIndexChanged, this, &MainWindow::setThemeMode);
+        themeRow->addWidget(themeLabel);
+        themeRow->addWidget(m_settingsTheme, 1);
+        layout->addLayout(themeRow);
+        auto *accentRow = new QHBoxLayout();
+        auto *accentLabel = new QLabel(QStringLiteral("Accent color"), content);
+        accentLabel->setMinimumWidth(78);
+        m_settingsAccent = new QComboBox(content);
+        m_settingsAccent->addItems({QStringLiteral("Blue"), QStringLiteral("Violet"),
+                                    QStringLiteral("Green"), QStringLiteral("Amber")});
+        m_settingsAccent->setFocusPolicy(Qt::NoFocus);
+        connect(m_settingsAccent, &QComboBox::currentIndexChanged, this, &MainWindow::setAccentColor);
+        accentRow->addWidget(accentLabel);
+        accentRow->addWidget(m_settingsAccent, 1);
+        layout->addLayout(accentRow);
 
         heading(QStringLiteral("Library"));
         m_settingsPath = new QLabel(content);
@@ -335,10 +408,12 @@ MainWindow::MainWindow(QWidget *parent)
         heading(QStringLiteral("Diagnostics"));
         auto *configLabel = new QLabel(QStringLiteral("Config file: %1").arg(AppPaths::configFile()), content);
         configLabel->setWordWrap(true);
+        configLabel->setProperty("hint", true);
         configLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
         layout->addWidget(configLabel);
         m_settingsLogPath = new QLabel(content);
         m_settingsLogPath->setWordWrap(true);
+        m_settingsLogPath->setProperty("hint", true);
         m_settingsLogPath->setTextInteractionFlags(Qt::TextSelectableByMouse);
         layout->addWidget(m_settingsLogPath);
         m_settingsCopyLogButton = new QPushButton(QStringLiteral("Copy Diagnostic Log to Downloads"), content);
@@ -413,6 +488,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_driveBanner, &QPushButton::clicked, this, &MainWindow::retryDrive);
     connect(m_mapView, &MapView::photoActivated, this, &MainWindow::onMapPhotoActivated);
     connect(m_mapRescanButton, &QPushButton::clicked, this, &MainWindow::scanMap);
+    connect(Theme::notifier(), &Theme::Notifier::changed, this, [this] { applyThemeToWidgets(); });
 
     m_driveTimer = new QTimer(this);
     m_driveTimer->setInterval(2000);
@@ -484,6 +560,43 @@ void MainWindow::setShowHidden(bool value)
     }
     if (m_config.hasLibrary())
         rescan();
+}
+
+void MainWindow::setThemeMode(int index)
+{
+    const Theme::Mode mode = index == 1 ? Theme::Mode::Light
+                           : index == 2 ? Theme::Mode::Dark
+                                        : Theme::Mode::System;
+    if (!m_config.saveTheme(Theme::modeKey(mode))) {
+        QMessageBox::warning(this, QStringLiteral("PortaGallery"), m_config.lastError);
+        refreshSettings();
+        return;
+    }
+    m_diagnostics.log(QStringLiteral("THEME mode=%1 accent=%2").arg(m_config.theme, m_config.accentColor));
+    Theme::setMode(mode);
+}
+
+void MainWindow::setAccentColor(int index)
+{
+    const Theme::Accent accent = index == 1 ? Theme::Accent::Violet
+                               : index == 2 ? Theme::Accent::Green
+                               : index == 3 ? Theme::Accent::Amber
+                                            : Theme::Accent::Blue;
+    if (!m_config.saveAccentColor(Theme::accentKey(accent))) {
+        QMessageBox::warning(this, QStringLiteral("PortaGallery"), m_config.lastError);
+        refreshSettings();
+        return;
+    }
+    m_diagnostics.log(QStringLiteral("THEME mode=%1 accent=%2").arg(m_config.theme, m_config.accentColor));
+    Theme::setAccent(accent);
+}
+
+void MainWindow::applyThemeToWidgets()
+{
+    if (m_grid)
+        m_grid->refreshTheme();
+    if (m_mapView)
+        m_mapView->update();
 }
 
 void MainWindow::rescan()
@@ -678,6 +791,16 @@ void MainWindow::onSelectionChanged()
 {
     m_favoriteSelectedButton->setText(allSelectedFavorite() ? QStringLiteral("Unfavorite Selected")
                                                              : QStringLiteral("Favorite Selected"));
+    updateSelectionActions();
+}
+
+void MainWindow::updateSelectionActions()
+{
+    const bool hasSelection = m_grid && !m_grid->selectedPaths().isEmpty();
+    m_favoriteSelectedButton->setVisible(hasSelection);
+    m_moveSelectedButton->setVisible(hasSelection);
+    m_trashSelectedButton->setVisible(hasSelection);
+    m_contextAction->setVisible(hasSelection);
 }
 
 void MainWindow::returnToAlbums()
@@ -824,6 +947,7 @@ void MainWindow::updateGridHeader()
         m_viewTitle->setText(QStringLiteral("All Photos"));
         m_contextAction->setText(QStringLiteral("Add to Collection..."));
     }
+    updateSelectionActions();
 }
 
 void MainWindow::onContextAction()
@@ -1624,6 +1748,21 @@ void MainWindow::refreshSettings()
     {
         const QSignalBlocker blocker(m_settingsHidden);
         m_settingsHidden->setChecked(m_config.showHiddenFolders);
+    }
+    if (m_settingsTheme) {
+        const QSignalBlocker blocker(m_settingsTheme);
+        const Theme::Mode mode = Theme::modeFromKey(m_config.theme);
+        m_settingsTheme->setCurrentIndex(mode == Theme::Mode::Light ? 1
+                                         : mode == Theme::Mode::Dark ? 2
+                                                                     : 0);
+    }
+    if (m_settingsAccent) {
+        const QSignalBlocker blocker(m_settingsAccent);
+        const Theme::Accent accent = Theme::accentFromKey(m_config.accentColor);
+        m_settingsAccent->setCurrentIndex(accent == Theme::Accent::Violet ? 1
+                                          : accent == Theme::Accent::Green ? 2
+                                          : accent == Theme::Accent::Amber ? 3
+                                                                            : 0);
     }
     if (m_hiddenAction && m_hiddenAction->isChecked() != m_config.showHiddenFolders) {
         const QSignalBlocker blocker(m_hiddenAction);
