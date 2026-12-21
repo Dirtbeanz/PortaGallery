@@ -17,6 +17,7 @@ private slots:
     void hiddenAndNomediaRules();
     void skipsSymlinks();
     void readsHeicAndVideoDates();
+    void readsHeicAndRawAspectRatios();
 };
 
 static void touch(const QString &path)
@@ -140,6 +141,44 @@ void TestScanner::readsHeicAndVideoDates()
             QVERIFY(!p.dateTakenMs.has_value());
         }
     }
+}
+
+void TestScanner::readsHeicAndRawAspectRatios()
+{
+    QTemporaryDir temp;
+    const QString root = temp.path();
+    const auto writeBytes = [&](const QString &name, const QByteArray &bytes) {
+        QFile f(QDir(root).filePath(name));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QCOMPARE(f.write(bytes), bytes.size());
+    };
+    TestData::HeicSizeSpec heic;
+    heic.width = 400;
+    heic.height = 300;
+    heic.orientation = 6;
+    writeBytes("rot.heic", TestData::heicWithSize(heic));
+    TestData::RawTiffSpec raw;
+    raw.width = 6000;
+    raw.height = 4000;
+    writeBytes("raw.dng", TestData::rawTiffWithDimensions(raw));
+    writeBytes("plain.jpg", TestData::solidJpeg(40, 30));
+
+    const auto photos = Scanner(false).scan(root);
+    QCOMPARE(photos.size(), 3);
+    int checked = 0;
+    for (const PhotoItem &p : photos) {
+        if (p.name == "rot.heic") {
+            QVERIFY(qAbs(p.aspectRatio - 0.75) < 0.001);
+            ++checked;
+        } else if (p.name == "raw.dng") {
+            QVERIFY(qAbs(p.aspectRatio - 1.5) < 0.001);
+            ++checked;
+        } else if (p.name == "plain.jpg") {
+            QVERIFY(qAbs(p.aspectRatio - 4.0 / 3.0) < 0.001);
+            ++checked;
+        }
+    }
+    QCOMPARE(checked, 3);
 }
 
 QTEST_MAIN(TestScanner)

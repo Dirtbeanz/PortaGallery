@@ -205,6 +205,9 @@ PhotoMetadata read(const QString &path)
     if (!Exif::isJpeg(header)) {
         if (Exif::isHeic(header))
             meta.dateTakenMs = Exif::readHeicDate(path);
+        const Dimensions dims = Exif::readDimensions(path);
+        meta.width = dims.width;
+        meta.height = dims.height;
         return meta;
     }
 

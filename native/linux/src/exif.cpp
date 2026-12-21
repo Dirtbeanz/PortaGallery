@@ -47,6 +47,46 @@ bool hasExifHeader(const QByteArray &b, int start)
     return start >= 0 && start + 6 <= b.size() && b.mid(start, 6) == QByteArray(magic, 6);
 }
 
+/** Index of a TIFF header (II*\0 or MM\0*) in the first 64 bytes, or -1. */
+int findTiffHeader(const QByteArray &payload)
+{
+    const int searchEnd = qMin(payload.size() - 3, 64);
+    for (int i = 0; i < searchEnd; ++i) {
+        const auto *p = reinterpret_cast<const unsigned char *>(payload.constData() + i);
+        const bool little = p[0] == 'I' && p[1] == 'I' && p[2] == 0x2A && p[3] == 0x00;
+        const bool big = p[0] == 'M' && p[1] == 'M' && p[2] == 0x00 && p[3] == 0x2A;
+        if (little || big)
+            return i;
+    }
+    return -1;
+}
+
+/** EXIF orientation (1..8) from IFD0 of a big- or little-endian TIFF block. */
+int tiffOrientation(const QByteArray &b, int tiff)
+{
+    if (tiff < 0 || tiff + 8 > b.size())
+        return 1;
+    const bool little = b[tiff] == 'I';
+    if (u16(b, tiff + 2, little) != 0x002A)
+        return 1;
+    const qint64 ifd0Long = qint64(tiff) + u32(b, tiff + 4, little);
+    if (ifd0Long < 0 || ifd0Long + 2 > b.size())
+        return 1;
+    const int ifd0 = static_cast<int>(ifd0Long);
+    const int count = u16(b, ifd0, little);
+    int ifd = ifd0 + 2;
+    for (int i = 0; i < count && ifd + 12 <= b.size(); i++, ifd += 12) {
+        const int tag = u16(b, ifd, little);
+        const int type = u16(b, ifd + 2, little);
+        const quint32 cnt = u32(b, ifd + 4, little);
+        if (tag == 0x0112 && type == 3 && cnt == 1) {
+            const int value = u16(b, ifd + 8, little);
+            return value >= 1 && value <= 8 ? value : 1;
+        }
+    }
+    return 1;
+}
+
 QVector<JpegSegment> jpegSegments(const QByteArray &header)
 {
     QVector<JpegSegment> out;
@@ -396,6 +436,119 @@ std::optional<HeicExtent> heicItemExtent(const QByteArray &b, int start, int end
     return std::nullopt;
 }
 
+struct HeicProp {
+    QByteArray type;
+    int width = 0;
+    int height = 0;
+    int rotation = 0;
+};
+
+std::optional<int> heicPrimaryItemId(const QByteArray &b, const IsoBox &meta)
+{
+    const int metaStart = meta.start + 4;
+    const auto pitm = findIsoBox(b, metaStart, meta.end, "pitm");
+    if (!pitm || pitm->start + 6 > pitm->end)
+        return std::nullopt;
+    const int version = static_cast<unsigned char>(b[pitm->start]);
+    if (version == 0)
+        return u16(b, pitm->start + 4, false);
+    if (pitm->start + 8 > pitm->end)
+        return std::nullopt;
+    return int(u32(b, pitm->start + 4, false));
+}
+
+int heicExifOrientation(const QByteArray &b, const IsoBox &meta)
+{
+    const int metaStart = meta.start + 4;
+    const auto iinf = findIsoBox(b, metaStart, meta.end, "iinf");
+    const auto iloc = findIsoBox(b, metaStart, meta.end, "iloc");
+    if (!iinf || !iloc)
+        return 1;
+    const auto itemId = heicExifItemId(b, iinf->start, iinf->end);
+    if (!itemId)
+        return 1;
+    const auto extent = heicItemExtent(b, iloc->start, iloc->end, *itemId);
+    if (!extent)
+        return 1;
+    if (extent->offset < 0 || extent->length <= 0 || extent->offset > qint64(b.size()) ||
+        extent->length > qint64(b.size()) - extent->offset)
+        return 1;
+    const QByteArray payload = b.mid(int(extent->offset), int(qMin<qint64>(extent->length, 262144)));
+    const int tiff = findTiffHeader(payload);
+    return tiff < 0 ? 1 : tiffOrientation(payload, tiff);
+}
+
+struct RawTiffEntry {
+    int tag = 0;
+    int type = 0;
+    quint32 count = 0;
+    int valuePos = 0;
+};
+
+bool isRawTiffHeader(const QByteArray &b, bool &little)
+{
+    if (b.size() < 8)
+        return false;
+    if (b[0] == 'I' && b[1] == 'I')
+        little = true;
+    else if (b[0] == 'M' && b[1] == 'M')
+        little = false;
+    else
+        return false;
+    const int magic = u16(b, 2, little);
+    return magic == 0x002A || magic == 0x4F52 || magic == 0x5352;
+}
+
+QVector<RawTiffEntry> rawTiffIfd(const QByteArray &b, quint32 offset, bool little)
+{
+    QVector<RawTiffEntry> out;
+    if (offset < 8 || qint64(offset) + 2 > b.size())
+        return out;
+    const int ifd = static_cast<int>(offset);
+    const int count = u16(b, ifd, little);
+    int p = ifd + 2;
+    for (int i = 0; i < count && p + 12 <= b.size(); i++, p += 12)
+        out.push_back({u16(b, p, little), u16(b, p + 2, little), u32(b, p + 4, little), p + 8});
+    return out;
+}
+
+std::optional<quint32> rawTiffEntryUInt(const QByteArray &b, const RawTiffEntry &e, bool little)
+{
+    if (e.count != 1)
+        return std::nullopt;
+    if (e.type == 3) {
+        const int value = u16(b, e.valuePos, little);
+        return value < 0 ? std::nullopt : std::optional<quint32>(quint32(value));
+    }
+    if (e.type == 4 && e.valuePos + 4 <= b.size())
+        return u32(b, e.valuePos, little);
+    return std::nullopt;
+}
+
+Dimensions checkedDimensions(quint32 width, quint32 height)
+{
+    if (width == 0 || height == 0 ||
+        width > quint32(std::numeric_limits<int>::max()) ||
+        height > quint32(std::numeric_limits<int>::max()))
+        return {};
+    return {int(width), int(height)};
+}
+
+Dimensions rawTiffIfdDimensions(const QByteArray &b, const QVector<RawTiffEntry> &entries,
+                               bool little)
+{
+    std::optional<quint32> width, height;
+    for (const RawTiffEntry &e : entries) {
+        if (e.tag == 0x0100 && !width)
+            width = rawTiffEntryUInt(b, e, little);
+        else if (e.tag == 0x0101 && !height)
+            height = rawTiffEntryUInt(b, e, little);
+    }
+    if (!width || !height)
+        return {};
+    return checkedDimensions(*width, *height);
+}
+
 } // namespace
 
 namespace Exif {
@@ -522,17 +675,7 @@ std::optional<qint64> readHeicDate(const QString &path)
     else
         return std::nullopt;
 
-    int tiff = -1;
-    const int searchEnd = qMin(payload.size(), 64);
-    for (int i = 0; i + 4 <= payload.size() && i < searchEnd; ++i) {
-        const auto *p = reinterpret_cast<const unsigned char *>(payload.constData() + i);
-        const bool little = p[0] == 'I' && p[1] == 'I' && p[2] == 0x2A && p[3] == 0x00;
-        const bool big = p[0] == 'M' && p[1] == 'M' && p[2] == 0x00 && p[3] == 0x2A;
-        if (little || big) {
-            tiff = i;
-            break;
-        }
-    }
+    const int tiff = findTiffHeader(payload);
     if (tiff < 0)
         return std::nullopt;
     return parseTiffDate(payload, tiff);
@@ -554,26 +697,7 @@ int parseOrientation(const QByteArray &b, int start, int length)
 {
     if (length < 14 || start < 0 || start + 14 > b.size() || !hasExifHeader(b, start))
         return 1;
-    const int tiff = start + 6;
-    const bool little = b[tiff] == 'I';
-    if (u16(b, tiff + 2, little) != 0x002A)
-        return 1;
-    const qint64 ifd0Long = qint64(tiff) + u32(b, tiff + 4, little);
-    if (ifd0Long < 0 || ifd0Long + 2 > b.size())
-        return 1;
-    const int ifd0 = static_cast<int>(ifd0Long);
-    const int count = u16(b, ifd0, little);
-    int ifd = ifd0 + 2;
-    for (int i = 0; i < count && ifd + 12 <= b.size(); i++, ifd += 12) {
-        const int tag = u16(b, ifd, little);
-        const int type = u16(b, ifd + 2, little);
-        const quint32 cnt = u32(b, ifd + 4, little);
-        if (tag == 0x0112 && type == 3 && cnt == 1) {
-            const int value = u16(b, ifd + 8, little);
-            return value >= 1 && value <= 8 ? value : 1;
-        }
-    }
-    return 1;
+    return tiffOrientation(b, start + 6);
 }
 
 int readOrientation(const QString &path)
@@ -609,12 +733,207 @@ Dimensions dimensionsFromJpeg(const QByteArray &header)
     return {};
 }
 
+Dimensions dimensionsFromHeic(const QByteArray &header)
+{
+    if (!isHeic(header))
+        return {};
+    const auto meta = findIsoBox(header, 0, header.size(), "meta");
+    if (!meta || meta->start + 4 > meta->end)
+        return {};
+    const int metaStart = meta->start + 4;
+    const auto iprp = findIsoBox(header, metaStart, meta->end, "iprp");
+    if (!iprp)
+        return {};
+    const auto ipco = findIsoBox(header, iprp->start, iprp->end, "ipco");
+    if (!ipco)
+        return {};
+
+    QVector<HeicProp> props;
+    int pos = ipco->start;
+    while (pos < ipco->end) {
+        const auto box = nextIsoBox(header, pos, ipco->end);
+        if (!box)
+            break;
+        HeicProp prop;
+        prop.type = box->type;
+        if (box->type == "ispe" && box->start + 12 <= box->end) {
+            const quint32 w = u32(header, box->start + 4, false);
+            const quint32 h = u32(header, box->start + 8, false);
+            if (w > 0 && h > 0 && w <= quint32(std::numeric_limits<int>::max()) &&
+                h <= quint32(std::numeric_limits<int>::max())) {
+                prop.width = int(w);
+                prop.height = int(h);
+            }
+        } else if (box->type == "irot" && box->start < box->end) {
+            prop.rotation = static_cast<unsigned char>(header[box->start]) & 0x03;
+        }
+        props.push_back(prop);
+        pos = box->end;
+    }
+
+    const auto primaryId = heicPrimaryItemId(header, *meta);
+    QVector<int> associated;
+    const auto ipma = findIsoBox(header, iprp->start, iprp->end, "ipma");
+    if (ipma && ipma->start + 8 <= ipma->end) {
+        const int version = static_cast<unsigned char>(header[ipma->start]);
+        const int flags = (static_cast<unsigned char>(header[ipma->start + 1]) << 16) |
+                          (static_cast<unsigned char>(header[ipma->start + 2]) << 8) |
+                          static_cast<unsigned char>(header[ipma->start + 3]);
+        int p = ipma->start + 4;
+        const quint32 count = u32(header, p, false);
+        p += 4;
+        for (quint32 i = 0; i < count && p < ipma->end; ++i) {
+            int id = 0;
+            if (version < 1) {
+                if (p + 2 > ipma->end)
+                    break;
+                id = u16(header, p, false);
+                p += 2;
+            } else {
+                if (p + 4 > ipma->end)
+                    break;
+                id = int(u32(header, p, false));
+                p += 4;
+            }
+            if (p >= ipma->end)
+                break;
+            const int assocCount = static_cast<unsigned char>(header[p++]);
+            QVector<int> itemProps;
+            bool truncated = false;
+            for (int a = 0; a < assocCount; ++a) {
+                if (flags & 1) {
+                    if (p + 2 > ipma->end) {
+                        truncated = true;
+                        break;
+                    }
+                    itemProps.push_back(u16(header, p, false) & 0x7FFF);
+                    p += 2;
+                } else {
+                    if (p + 1 > ipma->end) {
+                        truncated = true;
+                        break;
+                    }
+                    itemProps.push_back(static_cast<unsigned char>(header[p++]) & 0x7F);
+                }
+            }
+            if (truncated)
+                break;
+            const bool isFirst = i == 0;
+            if ((primaryId && id == *primaryId) || (!primaryId && isFirst)) {
+                associated = itemProps;
+                break;
+            }
+        }
+    }
+
+    const auto findProp = [&](int index) -> const HeicProp * {
+        return index >= 1 && index <= props.size() ? &props[index - 1] : nullptr;
+    };
+    const HeicProp *ispe = nullptr;
+    const HeicProp *rotation = nullptr;
+    const auto pickProp = [&](int index) {
+        const HeicProp *prop = findProp(index);
+        if (!prop)
+            return;
+        if (!ispe && prop->type == "ispe" && prop->width > 0 && prop->height > 0)
+            ispe = prop;
+        if (!rotation && prop->type == "irot")
+            rotation = prop;
+    };
+    if (associated.isEmpty()) {
+        // No ipma link for the primary item: use the first ispe/irot in ipco.
+        for (int i = 1; i <= props.size(); ++i)
+            pickProp(i);
+    } else {
+        for (int index : associated)
+            pickProp(index);
+    }
+    if (!ispe)
+        return {};
+
+    Dimensions dims{ispe->width, ispe->height};
+    const int exifOrientation = heicExifOrientation(header, *meta);
+    if ((exifOrientation >= 5 && exifOrientation <= 8) ||
+        (rotation && rotation->rotation % 2 == 1))
+        std::swap(dims.width, dims.height);
+    return dims;
+}
+
+Dimensions dimensionsFromTiffRaw(const QByteArray &header)
+{
+    bool little = false;
+    if (!isRawTiffHeader(header, little))
+        return {};
+    const QVector<RawTiffEntry> ifd0 = rawTiffIfd(header, u32(header, 4, little), little);
+    if (ifd0.isEmpty())
+        return {};
+
+    Dimensions best;
+    const auto consider = [&best](Dimensions dims) {
+        if (dims.isValid() && qint64(dims.width) * dims.height >
+                                   qint64(best.width) * best.height)
+            best = dims;
+    };
+    consider(rawTiffIfdDimensions(header, ifd0, little));
+
+    int orientation = 1;
+    for (const RawTiffEntry &e : ifd0) {
+        if (e.tag == 0x0112) {
+            if (const auto value = rawTiffEntryUInt(header, e, little)) {
+                if (*value >= 1 && *value <= 8)
+                    orientation = int(*value);
+            }
+        } else if (e.tag == 0x8769) {
+            if (const auto offset = rawTiffEntryUInt(header, e, little)) {
+                const QVector<RawTiffEntry> exif = rawTiffIfd(header, *offset, little);
+                std::optional<quint32> w, h;
+                for (const RawTiffEntry &x : exif) {
+                    if (x.tag == 0xA002)
+                        w = rawTiffEntryUInt(header, x, little);
+                    else if (x.tag == 0xA003)
+                        h = rawTiffEntryUInt(header, x, little);
+                }
+                if (w && h)
+                    consider(checkedDimensions(*w, *h));
+            }
+        } else if (e.tag == 0x014A) {
+            if (e.count == 1) {
+                const quint32 subOffset = u32(header, e.valuePos, little);
+                consider(rawTiffIfdDimensions(header, rawTiffIfd(header, subOffset, little),
+                                              little));
+                continue;
+            }
+            if (e.valuePos < 0 || e.valuePos + 4 > header.size())
+                continue;
+            const quint32 arrayOffset = u32(header, e.valuePos, little);
+            const quint32 subCount = qMin<quint32>(e.count, 8);
+            for (quint32 i = 0; i < subCount; ++i) {
+                const qint64 entryPos = qint64(arrayOffset) + qint64(i) * 4;
+                if (entryPos < 0 || entryPos + 4 > header.size())
+                    break;
+                const quint32 subOffset = u32(header, int(entryPos), little);
+                consider(rawTiffIfdDimensions(header, rawTiffIfd(header, subOffset, little),
+                                              little));
+            }
+        }
+    }
+    if (orientation >= 5 && orientation <= 8)
+        std::swap(best.width, best.height);
+    return best;
+}
+
 Dimensions readDimensions(const QString &path)
 {
-    const QByteArray header = readPrefix(path, 65536);
+    QByteArray header = readPrefix(path, 65536);
     if (header.isEmpty())
         return {};
-    return dimensionsFromJpeg(header);
+    if (isJpeg(header))
+        return dimensionsFromJpeg(header);
+    if (isHeic(header)) {
+        header = readPrefix(path, 1024 * 1024);
+        return dimensionsFromHeic(header);
+    }
+    return dimensionsFromTiffRaw(header);
 }
 
 Dimensions jpegDimensionsRaw(const QByteArray &bytes)

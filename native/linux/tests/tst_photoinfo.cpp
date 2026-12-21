@@ -122,6 +122,29 @@ void TestPhotoInfo::readsHeicAndVideoDates()
     const PhotoMetadata heicMeta = PhotoInfo::read(heic);
     QCOMPARE(heicMeta.dateTakenMs.value_or(0),
              QDateTime(QDate(2019, 7, 4), QTime(12, 34, 56)).toMSecsSinceEpoch());
+    QCOMPARE(heicMeta.width, 0);
+
+    TestData::HeicSizeSpec heicSize;
+    heicSize.width = 400;
+    heicSize.height = 300;
+    heicSize.orientation = 6;
+    heicSize.date = "2019:07:04 12:34:56";
+    const QString sizedHeic = writeBytes(temp.path(), "sized.heic", TestData::heicWithSize(heicSize));
+    const PhotoMetadata sizedMeta = PhotoInfo::read(sizedHeic);
+    QCOMPARE(sizedMeta.dateTakenMs.value_or(0),
+             QDateTime(QDate(2019, 7, 4), QTime(12, 34, 56)).toMSecsSinceEpoch());
+    QCOMPARE(sizedMeta.width, 300);
+    QCOMPARE(sizedMeta.height, 400);
+
+    TestData::RawTiffSpec raw;
+    raw.width = 6000;
+    raw.height = 4000;
+    raw.orientation = 8;
+    const QString rawPath = writeBytes(temp.path(), "photo.dng", TestData::rawTiffWithDimensions(raw));
+    const PhotoMetadata rawMeta = PhotoInfo::read(rawPath);
+    QCOMPARE(rawMeta.width, 4000);
+    QCOMPARE(rawMeta.height, 6000);
+    QVERIFY(!rawMeta.dateTakenMs.has_value());
 
     constexpr qint64 videoUnix = 1700000000LL;
     const QString video = writeBytes(temp.path(), "clip.mp4",

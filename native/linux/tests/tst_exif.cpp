@@ -16,6 +16,8 @@ private slots:
     void rejectsInvalidDates();
     void readsHeicDate();
     void rejectsBadHeicDates();
+    void readsHeicDimensions();
+    void readsRawTiffDimensions();
 };
 
 static qint64 localMs(int y, int mo, int d, int h, int mi, int s)
@@ -130,6 +132,150 @@ void TestExif::rejectsBadHeicDates()
     QVERIFY(!Exif::readHeicDate(plain).has_value());
     QVERIFY(!Exif::readDateTaken(plain).has_value());
     QVERIFY(!Exif::readHeicDate(QDir(temp.path()).filePath("missing.heic")).has_value());
+}
+
+void TestExif::readsHeicDimensions()
+{
+    QTemporaryDir temp;
+    const auto dimsFor = [&](const TestData::HeicSizeSpec &spec) -> Dimensions {
+        const QByteArray bytes = TestData::heicWithSize(spec);
+        const QString path = writeBytes(temp.path(), QStringLiteral("size.heic"), bytes);
+        const Dimensions fromBytes = Exif::dimensionsFromHeic(bytes);
+        const Dimensions fromFile = Exif::readDimensions(path);
+        if (fromBytes.width != fromFile.width || fromBytes.height != fromFile.height)
+            return {-1, -1};
+        return fromFile;
+    };
+
+    TestData::HeicSizeSpec plain;
+    plain.width = 400;
+    plain.height = 300;
+    Dimensions d = dimsFor(plain);
+    QCOMPARE(d.width, 400);
+    QCOMPARE(d.height, 300);
+
+    TestData::HeicSizeSpec rotated = plain;
+    rotated.orientation = 6;
+    d = dimsFor(rotated);
+    QCOMPARE(d.width, 300);
+    QCOMPARE(d.height, 400);
+
+    rotated.orientation = 3;
+    rotated.width = 400;
+    rotated.height = 300;
+    d = dimsFor(rotated);
+    QCOMPARE(d.width, 400);
+    QCOMPARE(d.height, 300);
+
+    TestData::HeicSizeSpec irot = plain;
+    irot.irot = 1;
+    d = dimsFor(irot);
+    QCOMPARE(d.width, 300);
+    QCOMPARE(d.height, 400);
+
+    irot.irot = 2;
+    d = dimsFor(irot);
+    QCOMPARE(d.width, 400);
+    QCOMPARE(d.height, 300);
+
+    // EXIF orientation and irot both quarter-turn: swap only once.
+    TestData::HeicSizeSpec both = plain;
+    both.orientation = 6;
+    both.irot = 1;
+    d = dimsFor(both);
+    QCOMPARE(d.width, 300);
+    QCOMPARE(d.height, 400);
+
+    // ipma links the primary item to the second ispe, skipping the decoy.
+    TestData::HeicSizeSpec mapped = plain;
+    mapped.decoyWidth = 100;
+    mapped.decoyHeight = 50;
+    mapped.orientation = 8;
+    d = dimsFor(mapped);
+    QCOMPARE(d.width, 300);
+    QCOMPARE(d.height, 400);
+
+    // The Exif item sits past a large padding in the 1 MB header read.
+    TestData::HeicSizeSpec padded = plain;
+    padded.width = 640;
+    padded.height = 480;
+    padded.orientation = 6;
+    padded.extraPad = 128 * 1024;
+    d = dimsFor(padded);
+    QCOMPARE(d.width, 480);
+    QCOMPARE(d.height, 640);
+
+    QVERIFY(!Exif::dimensionsFromHeic(TestData::heicWithExifDate("2019:07:04 12:34:56")).isValid());
+    QVERIFY(!Exif::dimensionsFromHeic(TestData::heicWithSize(TestData::HeicSizeSpec{})).isValid());
+    QVERIFY(!Exif::dimensionsFromHeic(TestData::heicWithSize(plain).left(20)).isValid());
+}
+
+void TestExif::readsRawTiffDimensions()
+{
+    QTemporaryDir temp;
+    const auto dimsFor = [&](const TestData::RawTiffSpec &spec, const QString &name) -> Dimensions {
+        const QByteArray bytes = TestData::rawTiffWithDimensions(spec);
+        const QString path = writeBytes(temp.path(), name, bytes);
+        const Dimensions fromBytes = Exif::dimensionsFromTiffRaw(bytes);
+        const Dimensions fromFile = Exif::readDimensions(path);
+        if (fromBytes.width != fromFile.width || fromBytes.height != fromFile.height)
+            return {-1, -1};
+        return fromFile;
+    };
+
+    TestData::RawTiffSpec dng;
+    dng.width = 6000;
+    dng.height = 4000;
+    Dimensions d = dimsFor(dng, "photo.dng");
+    QCOMPARE(d.width, 6000);
+    QCOMPARE(d.height, 4000);
+
+    TestData::RawTiffSpec portrait = dng;
+    portrait.orientation = 6;
+    d = dimsFor(portrait, "portrait.cr2");
+    QCOMPARE(d.width, 4000);
+    QCOMPARE(d.height, 6000);
+
+    TestData::RawTiffSpec big = dng;
+    big.bigEndian = true;
+    d = dimsFor(big, "big.nef");
+    QCOMPARE(d.width, 6000);
+    QCOMPARE(d.height, 4000);
+
+    // DNG: IFD0 holds a small preview, the SubIFD holds the full-size raw.
+    TestData::RawTiffSpec sub;
+    sub.width = 160;
+    sub.height = 120;
+    sub.subWidth = 6000;
+    sub.subHeight = 4000;
+    sub.orientation = 8;
+    d = dimsFor(sub, "full.dng");
+    QCOMPARE(d.width, 4000);
+    QCOMPARE(d.height, 6000);
+
+    // Exif PixelX/Y dimensions are used when ImageWidth/Length are absent.
+    TestData::RawTiffSpec exif;
+    exif.exifWidth = 3000;
+    exif.exifHeight = 2000;
+    d = dimsFor(exif, "exif.arw");
+    QCOMPARE(d.width, 3000);
+    QCOMPARE(d.height, 2000);
+
+    TestData::RawTiffSpec orf;
+    orf.width = 4640;
+    orf.height = 3472;
+    orf.orfMagic = true;
+    d = dimsFor(orf, "photo.orf");
+    QCOMPARE(d.width, 4640);
+    QCOMPARE(d.height, 3472);
+
+    TestData::RawTiffSpec noSize;
+    noSize.orientation = 6;
+    QVERIFY(!dimsFor(noSize, "empty.dng").isValid());
+
+    const QString plain = writeBytes(temp.path(), "plain.png", QByteArray("\x89PNG\r\n\x1a\n", 8));
+    QVERIFY(!Exif::readDimensions(plain).isValid());
+    QVERIFY(!Exif::readDimensions(QDir(temp.path()).filePath("missing.dng")).isValid());
 }
 
 QTEST_MAIN(TestExif)

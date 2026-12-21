@@ -36,9 +36,13 @@ std::optional<qint64> parseTiffDate(const QByteArray &data, int tiff);
 int readOrientation(const QString &path);
 int parseOrientation(const QByteArray &data, int start, int length);
 
-/** Display dimensions: raw JPEG size, swapped for EXIF orientation 5..8. */
+/** Display dimensions for JPEG, HEIC/HEIF, and TIFF-based RAW, with orientation applied. */
 Dimensions readDimensions(const QString &path);
 Dimensions dimensionsFromJpeg(const QByteArray &header);
+/** HEIC/HEIF primary image size from ispe/irot, swapped for EXIF orientation 5..8. */
+Dimensions dimensionsFromHeic(const QByteArray &header);
+/** TIFF-based RAW (DNG, CR2, NEF, ARW, ORF) size, swapped for EXIF orientation 5..8. */
+Dimensions dimensionsFromTiffRaw(const QByteArray &header);
 Dimensions jpegDimensionsRaw(const QByteArray &bytes);
 
 std::optional<EmbeddedThumbnail> readEmbeddedThumbnail(const QString &path);

@@ -7,7 +7,8 @@ Wayland session, and X11 otherwise.
 Current state: Linux milestone in progress. The engine is in place with Qt tests:
 app data paths, `config.json`, SQLite v9 database (same schema as Flutter and
 Android), folder scanner, JPEG EXIF date/orientation/dimensions/embedded
-thumbnail readers, HEIC and MP4/MOV video date readers, and thumbnail cache.
+thumbnail readers, HEIC and TIFF-based RAW dimension readers, HEIC and MP4/MOV
+video date readers, and thumbnail cache.
 At startup the window loads the saved photo list from SQLite and shows it in
 the grid, then rescans in the background
 and updates the grid. The window picks a library folder, shows a justified

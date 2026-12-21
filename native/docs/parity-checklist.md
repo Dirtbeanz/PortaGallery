@@ -13,7 +13,7 @@ Status note: [x] items are done on Android unless marked otherwise.
 - [x] EXIF date parse (JPEG, HEIC) and video creation date
 - [x] Modified-time fallback for files without a date
 - [x] Date overrides
-- [~] EXIF orientation and aspect ratio (JPEG header reader done; HEIC/RAW sizes pending)
+- [~] EXIF orientation and aspect ratio (Linux: JPEG, HEIC and TIFF-based RAW sizes done; Android HEIC/RAW sizes pending)
 - [x] Thumbnail cache (FNV-1a key, 320 px, quality 70, atomic, max 3 jobs)
 - [x] Embedded EXIF thumbnail fast path
 - [x] Thumbnail ratio check and regeneration
@@ -86,6 +86,7 @@ Started after Android reached parity. Engine is done and tested with CTest.
 - [x] SQLite v9 create, upgrade from older versions, reject newer, full read/write
 - [x] Folder scan: extension rules, hidden, `.nomedia`, `.trash`, symlinks
 - [x] JPEG EXIF dates (Original, Digitized, DateTime), orientation, dimensions
+- [x] HEIC and RAW dimensions with EXIF orientation (Linux)
 - [x] Embedded EXIF thumbnail reader (JPEG)
 - [x] Thumbnail cache: FNV-1a key, 320 px, quality 70, embedded fast path, ratio check, atomic write
 - [x] Folder picker, background scan, thumbnail grid, 4 zoom levels, hidden toggle, rescan in the window
