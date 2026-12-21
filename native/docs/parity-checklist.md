@@ -43,7 +43,7 @@ Status note: [x] items are done on Android unless marked otherwise.
 
 - [x] Full-screen viewer, zoom, swipe (logic and UI tests, not viewed on a device)
 - [x] Preload previous and next
-- [ ] Keyboard navigation (Linux)
+- [x] Keyboard navigation (Linux)
 - [x] Info panel with EXIF metadata (dimensions, camera, ISO, aperture, shutter, focal length, location)
 - [x] Rotate left and right, saved as quarter turns
 - [x] Date-taken editing with clear override
@@ -75,7 +75,7 @@ Status note: [x] items are done on Android unless marked otherwise.
 - [x] Drive-missing banner and auto-rescan
 - [x] Map view with GPS markers (online tiles)
 - [x] Dark/light theme
-- [ ] Linux keyboard shortcuts
+- [x] Linux keyboard shortcuts
 
 ## Linux (Qt 6)
 

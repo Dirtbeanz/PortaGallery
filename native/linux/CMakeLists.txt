@@ -50,6 +50,8 @@ add_library(portagallery_core STATIC
     src/videoplayer.cpp
     src/scanner.h
     src/scanner.cpp
+    src/shortcuts.h
+    src/shortcuts.cpp
     src/thumbnails.h
     src/thumbnails.cpp
     src/transfer.h
@@ -106,6 +108,7 @@ add_qt_test(tst_organize)
 add_qt_test(tst_photoinfo)
 add_qt_test(tst_report)
 add_qt_test(tst_scanner)
+add_qt_test(tst_shortcuts)
 add_qt_test(tst_thumbnails)
 add_qt_test(tst_transfer)
 add_qt_test(tst_videodate)

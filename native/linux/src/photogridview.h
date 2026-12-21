@@ -24,6 +24,7 @@ public:
     void setZoomLevel(int level);
     void setThumbnail(const QString &path, const QPixmap &pixmap);
     QStringList selectedPaths() const;
+    void focusGrid();
 
 signals:
     void selectionChanged();

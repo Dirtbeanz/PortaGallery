@@ -17,9 +17,11 @@ class LibraryModel;
 class PhotoGridWidget;
 class QAction;
 class QCheckBox;
+class QEvent;
 class QLabel;
 class QLineEdit;
 class QListWidget;
+class QKeyEvent;
 class QListWidgetItem;
 class QPushButton;
 class QSlider;
@@ -35,6 +37,10 @@ class MainWindow : public QMainWindow {
 public:
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override;
+
+protected:
+    void keyPressEvent(QKeyEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private slots:
     void chooseLibrary();
@@ -93,6 +99,9 @@ private:
     void removeSelectedFromCollection();
     QStringList selectedPhotoPaths() const;
     void scheduleThumbnails();
+    void focusSearch();
+    void closeSearch();
+    bool handleShortcut(QKeyEvent *event);
     void applyZoom(int level);
     void updateStatus();
     void updateGridHeader();

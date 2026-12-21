@@ -339,3 +339,8 @@ QStringList PhotoGridWidget::selectedPaths() const
 {
     return m_canvas->selectedPaths();
 }
+
+void PhotoGridWidget::focusGrid()
+{
+    m_canvas->setFocus(Qt::OtherFocusReason);
+}

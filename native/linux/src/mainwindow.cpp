@@ -7,6 +7,7 @@
 #include "librarymodel.h"
 #include "mediatypes.h"
 #include "report.h"
+#include "shortcuts.h"
 #include "transfer.h"
 #include "libraryops.h"
 #include "organize.h"
@@ -16,17 +17,20 @@
 
 #include <QAction>
 #include <QActionGroup>
+#include <QApplication>
 #include <QCheckBox>
 #include <QColor>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
+#include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFont>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QInputDialog>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -170,6 +174,7 @@ MainWindow::MainWindow(QWidget *parent)
     m_searchEdit->setPlaceholderText(QStringLiteral("Search photos..."));
     m_searchEdit->setClearButtonEnabled(true);
     m_searchEdit->setMaximumWidth(260);
+    m_searchEdit->installEventFilter(this);
     tools->addWidget(m_searchEdit);
     tools->addStretch(1);
     m_favoriteSelectedButton = new QPushButton(QStringLiteral("Favorite Selected"), gridPage);
@@ -573,6 +578,88 @@ void MainWindow::onSearchChanged(const QString &)
 {
     if (m_gridMode == GridMode::All)
         refreshGrid();
+}
+
+void MainWindow::focusSearch()
+{
+    if (!m_searchEdit)
+        return;
+    if (m_tabs && m_tabs->currentIndex() != 0)
+        m_tabs->setCurrentIndex(0);
+    if (m_gridMode != GridMode::All || m_pages->currentIndex() != 0) {
+        m_gridMode = GridMode::All;
+        m_albumPath.clear();
+        m_collectionId = -1;
+        m_collectionName.clear();
+        m_pages->setCurrentIndex(0);
+        updateGridHeader();
+        refreshGrid();
+    }
+    m_searchEdit->setFocus(Qt::ShortcutFocusReason);
+    m_searchEdit->selectAll();
+}
+
+void MainWindow::closeSearch()
+{
+    if (!m_searchEdit)
+        return;
+    if (!m_searchEdit->text().isEmpty()) {
+        const QSignalBlocker blocker(m_searchEdit);
+        m_searchEdit->clear();
+    }
+    if (m_gridMode == GridMode::All)
+        refreshGrid();
+    if (m_grid)
+        m_grid->focusGrid();
+}
+
+bool MainWindow::handleShortcut(QKeyEvent *event)
+{
+    Shortcuts::Context context;
+    context.textInputFocused = qobject_cast<QLineEdit *>(QApplication::focusWidget()) != nullptr;
+    context.gridVisible = m_pages && m_pages->currentIndex() == 0;
+    context.searchActive =
+        m_searchEdit && (m_searchEdit->hasFocus() || !m_searchEdit->text().isEmpty());
+    const Shortcuts::Result result =
+        Shortcuts::resolve(event->key(), event->modifiers(), context);
+    switch (result.action) {
+    case Shortcuts::Action::FocusSearch:
+        focusSearch();
+        return true;
+    case Shortcuts::Action::CloseSearch:
+        closeSearch();
+        return true;
+    case Shortcuts::Action::ZoomIn:
+    case Shortcuts::Action::ZoomOut:
+    case Shortcuts::Action::SetZoom:
+        if (m_zoom)
+            m_zoom->setValue(Shortcuts::zoomLevelAfter(result, m_zoom->value()));
+        return true;
+    case Shortcuts::Action::None:
+        break;
+    }
+    return false;
+}
+
+void MainWindow::keyPressEvent(QKeyEvent *event)
+{
+    if (handleShortcut(event)) {
+        event->accept();
+        return;
+    }
+    QMainWindow::keyPressEvent(event);
+}
+
+bool MainWindow::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == m_searchEdit && event->type() == QEvent::KeyPress) {
+        auto *keyEvent = static_cast<QKeyEvent *>(event);
+        if (handleShortcut(keyEvent)) {
+            keyEvent->accept();
+            return true;
+        }
+    }
+    return QMainWindow::eventFilter(watched, event);
 }
 
 bool MainWindow::allSelectedFavorite() const

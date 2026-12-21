@@ -33,6 +33,22 @@ and comment editor, and trash. Videos play in the viewer with libmpv
 system player" button opens the video in mpv, haruna, vlc, celluloid, smplayer,
 or totem, whichever is installed first.
 
+## Keyboard shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl` + `F` | Focus search |
+| `Esc` | Clear search and return to the grid |
+| `Ctrl` + `I` | Import photos |
+| `F5` | Rescan library |
+| `Ctrl` + `+` / `Ctrl` + `-` | Zoom grid in / out |
+| `1` – `4` | Jump to zoom level |
+| `←` / `→` | Previous / next photo (viewer) |
+| `Ctrl` + `O` | Choose library folder |
+| `Ctrl` + `E` | Export selected photos |
+| `Ctrl` + `B` | Backup report (CSV) |
+| `Ctrl` + `Q` | Quit |
+
 ## AppImage
 
 ```sh
