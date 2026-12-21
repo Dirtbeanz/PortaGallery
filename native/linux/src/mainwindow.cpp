@@ -1463,7 +1463,7 @@ void MainWindow::onGridPhotoActivated(int index)
 {
     if (index < 0 || index >= m_displayed.size())
         return;
-    ViewerDialog viewer(m_displayed, index, m_config.libraryPath, &m_db, this);
+    ViewerDialog viewer(m_displayed, index, m_config.libraryPath, &m_db, this, &m_diagnostics);
     viewer.exec();
     if (viewer.changed())
         rescan();
@@ -1638,7 +1638,7 @@ void MainWindow::onMapPhotoActivated(const QString &path)
     for (int i = 0; i < m_items.size(); i++) {
         if (m_items[i].path != path)
             continue;
-        ViewerDialog viewer(m_items, i, m_config.libraryPath, &m_db, this);
+        ViewerDialog viewer(m_items, i, m_config.libraryPath, &m_db, this, &m_diagnostics);
         viewer.exec();
         if (viewer.changed())
             rescan();

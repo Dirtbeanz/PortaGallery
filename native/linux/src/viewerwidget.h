@@ -10,8 +10,11 @@
 #include <QPointF>
 #include <QSet>
 
+class DiagnosticLog;
 class QLabel;
 class QPushButton;
+class QStackedWidget;
+class VideoPlayerWidget;
 
 /** Image area with fit-to-window zoom, pan, wheel zoom, and double-click reset. */
 class ImageView : public QWidget {
@@ -48,13 +51,13 @@ private:
     bool m_dragging = false;
 };
 
-/** Photo viewer: previous/next, zoom, keyboard shortcuts, EXIF info, rotate, favorite, trash. */
+/** Photo viewer: previous/next, video playback, zoom, keyboard shortcuts, EXIF info, rotate, favorite, trash. */
 class ViewerDialog : public QDialog {
     Q_OBJECT
 
 public:
     ViewerDialog(QVector<PhotoItem> items, int startIndex, const QString &libraryRoot,
-                 Database *db, QWidget *parent = nullptr);
+                 Database *db, QWidget *parent = nullptr, DiagnosticLog *diagnostics = nullptr);
     bool changed() const { return m_changed; }
 
 protected:
@@ -72,18 +75,23 @@ private:
     void editDate();
     void clearDate();
     void editNotes();
+    void openExternal();
+    void onVideoFailed(const QString &path, const QString &message);
     QString buildInfoHtml() const;
 
     QVector<PhotoItem> m_items;
     ViewerState m_state;
     QString m_libraryRoot;
     Database *m_db = nullptr;
+    DiagnosticLog *m_diagnostics = nullptr;
     QMap<QString, int> m_rotations;
     QSet<QString> m_favorites;
     QMap<QString, qint64> m_dateOverrides;
     QMap<QString, PhotoNotes> m_notes;
 
+    QStackedWidget *m_mediaStack = nullptr;
     ImageView *m_view = nullptr;
+    VideoPlayerWidget *m_video = nullptr;
     QLabel *m_info = nullptr;
     QLabel *m_counter = nullptr;
     QLabel *m_zoomLabel = nullptr;
@@ -91,5 +99,6 @@ private:
     QPushButton *m_editDateButton = nullptr;
     QPushButton *m_clearDateButton = nullptr;
     QPushButton *m_editNotesButton = nullptr;
+    QPushButton *m_openExternalButton = nullptr;
     bool m_changed = false;
 };

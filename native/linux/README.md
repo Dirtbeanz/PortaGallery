@@ -28,25 +28,28 @@ library folder is missing and retries when it returns. A Map tab places photos
 with JPEG GPS tags on an online OpenStreetMap tile map. Double-click
 opens the viewer: previous/next, zoom and pan, keyboard
 shortcuts, JPEG EXIF info panel, rotation, favorite, date edit with clear, tags
-and comment editor, and trash.
+and comment editor, and trash. Videos play in the viewer with libmpv
+(software decoding), with play/pause, seek, and mute controls. The "Open with
+system player" button opens the video in mpv, haruna, vlc, celluloid, smplayer,
+or totem, whichever is installed first.
 
-Not yet on Linux: video playback, open with system player, AppImage.
+Not yet on Linux: AppImage.
 
 ## Build and test
 
-Requires Qt 6.4 or newer (Widgets, Concurrent, Test), SQLite 3 headers,
-CMake 3.21+, and a C++20 compiler.
+Requires Qt 6.4 or newer (Widgets, OpenGLWidgets, Concurrent, Test), SQLite 3
+headers, libmpv headers, pkg-config, CMake 3.21+, and a C++20 compiler.
 
 Debian/Ubuntu packages:
 
 ```sh
-sudo apt install build-essential cmake qt6-base-dev qt6-base-dev-tools libgl1-mesa-dev libsqlite3-dev
+sudo apt install build-essential cmake qt6-base-dev qt6-base-dev-tools libgl1-mesa-dev libsqlite3-dev libmpv-dev mpv
 ```
 
 Arch Linux:
 
 ```sh
-sudo pacman -S --needed base-devel cmake qt6-base sqlite
+sudo pacman -S --needed base-devel cmake qt6-base sqlite mpv
 ```
 
 ```sh

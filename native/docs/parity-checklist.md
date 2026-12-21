@@ -50,8 +50,8 @@ Status note: [x] items are done on Android unless marked otherwise.
 - [x] Tags and comments editor
 - [x] Favorite toggle, saved in the database
 - [x] Delete to trash with confirm dialog, saved in the database
-- [x] Video playback (Android media3; Linux libmpv pending)
-- [ ] Open with system player (Linux)
+- [x] Video playback (Android media3; Linux libmpv)
+- [x] Open with system player (Linux)
 
 ## Organizing
 
@@ -102,7 +102,7 @@ Started after Android reached parity. Engine is done and tested with CTest.
 - [x] Duplicates finder and cleanup (Linux)
 - [x] Import to album/root, export with unique names, CSV report (Linux)
 - [x] Settings screen, diagnostic log, drive-missing banner, map (Linux)
-- [ ] Video playback (libmpv), open with system player (Linux)
+- [x] Video playback (libmpv), open with system player (Linux)
 - [ ] AppImage packaging (Linux)
 
 ## Packaging

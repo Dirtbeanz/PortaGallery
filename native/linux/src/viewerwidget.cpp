@@ -1,7 +1,10 @@
 #include "viewerwidget.h"
 
+#include "diagnostics.h"
 #include "libraryops.h"
 #include "photoinfo.h"
+#include "videoplayer.h"
+#include "videowidget.h"
 
 #include <QDateEdit>
 #include <QDateTime>
@@ -17,6 +20,7 @@
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QStackedWidget>
 #include <QTransform>
 #include <QVBoxLayout>
 #include <QWheelEvent>
@@ -164,12 +168,13 @@ QString infoLine(const QString &label, const QString &value)
 } // namespace
 
 ViewerDialog::ViewerDialog(QVector<PhotoItem> items, int startIndex, const QString &libraryRoot,
-                           Database *db, QWidget *parent)
+                           Database *db, QWidget *parent, DiagnosticLog *diagnostics)
     : QDialog(parent),
       m_items(std::move(items)),
       m_state(m_items.size()),
       m_libraryRoot(libraryRoot),
-      m_db(db)
+      m_db(db),
+      m_diagnostics(diagnostics)
 {
     setWindowTitle(QStringLiteral("PortaGallery Viewer"));
     resize(1200, 800);
@@ -200,9 +205,13 @@ ViewerDialog::ViewerDialog(QVector<PhotoItem> items, int startIndex, const QStri
     rotateRight->setToolTip(QStringLiteral("Rotate right (R)"));
     auto *trash = new QPushButton(QStringLiteral("Trash"), this);
     trash->setToolTip(QStringLiteral("Move to trash (Delete)"));
+    m_openExternalButton = new QPushButton(QStringLiteral("Open with system player"), this);
+    m_openExternalButton->setToolTip(QStringLiteral("Open this video in mpv, VLC, or another system player"));
+    m_openExternalButton->setVisible(false);
     auto *close = new QPushButton(QStringLiteral("Close"), this);
     close->setToolTip(QStringLiteral("Close viewer (Esc)"));
-    for (QPushButton *button : {previous, next, m_favoriteButton, rotateLeft, rotateRight, trash, close})
+    for (QPushButton *button : {previous, next, m_favoriteButton, rotateLeft, rotateRight, trash,
+                                m_openExternalButton, close})
         button->setFocusPolicy(Qt::NoFocus);
 
     top->addWidget(previous);
@@ -215,12 +224,17 @@ ViewerDialog::ViewerDialog(QVector<PhotoItem> items, int startIndex, const QStri
     top->addWidget(rotateLeft);
     top->addWidget(rotateRight);
     top->addWidget(trash);
+    top->addWidget(m_openExternalButton);
     top->addWidget(close);
     root->addLayout(top);
 
     auto *body = new QHBoxLayout();
-    m_view = new ImageView(this);
-    body->addWidget(m_view, 1);
+    m_mediaStack = new QStackedWidget(this);
+    m_view = new ImageView(m_mediaStack);
+    m_video = new VideoPlayerWidget(m_diagnostics, m_mediaStack);
+    m_mediaStack->addWidget(m_view);
+    m_mediaStack->addWidget(m_video);
+    body->addWidget(m_mediaStack, 1);
     auto *infoPanel = new QWidget(this);
     infoPanel->setMinimumWidth(260);
     infoPanel->setMaximumWidth(300);
@@ -243,8 +257,8 @@ ViewerDialog::ViewerDialog(QVector<PhotoItem> items, int startIndex, const QStri
     root->addLayout(body, 1);
 
     auto *hint = new QLabel(QStringLiteral(
-        "←/→: previous/next · Home/End: first/last · +/- or wheel: zoom · 0 or double-click: fit · "
-        "R: rotate right · Shift+R: rotate left · F: favorite · Delete: trash · Esc: close"), this);
+        "←/→: previous/next · Home/End: first/last · Space: play/pause (video) · +/- or wheel: zoom · "
+        "0 or double-click: fit · R: rotate right · Shift+R: rotate left · F: favorite · Delete: trash · Esc: close"), this);
     hint->setWordWrap(true);
     hint->setStyleSheet(QStringLiteral("color: #888; padding: 4px;"));
     root->addWidget(hint);
@@ -258,7 +272,9 @@ ViewerDialog::ViewerDialog(QVector<PhotoItem> items, int startIndex, const QStri
     connect(m_clearDateButton, &QPushButton::clicked, this, &ViewerDialog::clearDate);
     connect(m_editNotesButton, &QPushButton::clicked, this, &ViewerDialog::editNotes);
     connect(trash, &QPushButton::clicked, this, &ViewerDialog::trashCurrent);
+    connect(m_openExternalButton, &QPushButton::clicked, this, &ViewerDialog::openExternal);
     connect(close, &QPushButton::clicked, this, &QDialog::accept);
+    connect(m_video, &VideoPlayerWidget::playbackFailed, this, &ViewerDialog::onVideoFailed);
     connect(m_view, &ImageView::zoomStepRequested, this, [this](int direction) {
         if (direction > 0)
             m_state.zoomIn();
@@ -282,27 +298,68 @@ void ViewerDialog::loadCurrent()
     if (m_items.isEmpty() || m_state.index() < 0 || m_state.index() >= m_items.size())
         return;
     const PhotoItem &item = m_items[m_state.index()];
-    QImage image;
-    if (!item.isVideo) {
+    m_state.setRotationTurns(m_rotations.value(item.path, 0));
+    const int turns = m_state.rotationTurns();
+    if (item.isVideo) {
+        m_mediaStack->setCurrentWidget(m_video);
+        m_openExternalButton->setVisible(true);
+        if (m_diagnostics)
+            m_diagnostics->log(QStringLiteral("VIDEO open path=%1").arg(item.path));
+        m_video->play(item.path);
+    } else {
+        m_video->stop();
+        QImage image;
         QImageReader reader(item.path);
         reader.setAutoTransform(true);
         image = reader.read();
-    }
-    m_state.setRotationTurns(m_rotations.value(item.path, 0));
-    const int turns = m_state.rotationTurns();
-    if (!image.isNull() && turns != 0)
-        image = image.transformed(QTransform().rotate(90 * turns));
-
-    if (image.isNull()) {
-        m_view->setMessage(item.isVideo
-                               ? QStringLiteral("Video preview is not available on Linux yet.")
-                               : QStringLiteral("Could not load this image."));
-    } else {
-        m_view->setImage(image);
+        if (!image.isNull() && turns != 0)
+            image = image.transformed(QTransform().rotate(90 * turns));
+        m_mediaStack->setCurrentWidget(m_view);
+        if (image.isNull())
+            m_view->setMessage(QStringLiteral("Could not load this image."));
+        else
+            m_view->setImage(image);
+        m_openExternalButton->setVisible(false);
     }
     applyZoom();
     updateInfo();
     updateButtons();
+}
+
+void ViewerDialog::onVideoFailed(const QString &path, const QString &message)
+{
+    if (m_items.isEmpty() || m_state.index() >= m_items.size())
+        return;
+    const PhotoItem &item = m_items[m_state.index()];
+    if (!item.isVideo || item.path != path)
+        return;
+    if (m_diagnostics)
+        m_diagnostics->log(QStringLiteral("VIDEO failed path=%1 message=%2").arg(item.path, message));
+    m_video->stop();
+    m_mediaStack->setCurrentWidget(m_view);
+    m_view->setMessage(QStringLiteral("%1\nUse \"Open with system player\" to play it.").arg(message));
+    m_openExternalButton->setVisible(true);
+}
+
+void ViewerDialog::openExternal()
+{
+    if (m_items.isEmpty() || m_state.index() >= m_items.size())
+        return;
+    const PhotoItem &item = m_items[m_state.index()];
+    if (!item.isVideo)
+        return;
+    m_video->pause();
+    QString error;
+    if (!ExternalPlayer::launch(item.path, &error)) {
+        if (m_diagnostics)
+            m_diagnostics->log(QStringLiteral("OPEN WITH failed path=%1 error=%2").arg(item.path, error));
+        QMessageBox::warning(this, QStringLiteral("Open with system player"),
+                             QStringLiteral("Could not open the video in a system player.\n%1\n\n"
+                                            "Install mpv, VLC, or another player.").arg(error));
+        return;
+    }
+    if (m_diagnostics)
+        m_diagnostics->log(QStringLiteral("OPEN WITH path=%1").arg(item.path));
 }
 
 void ViewerDialog::applyZoom()
@@ -384,7 +441,8 @@ void ViewerDialog::rotate(int delta)
 {
     if (m_items.isEmpty())
         return;
-    const QString path = m_items[m_state.index()].path;
+    const PhotoItem &item = m_items[m_state.index()];
+    const QString path = item.path;
     if (delta > 0)
         m_state.rotateRight();
     else
@@ -393,6 +451,10 @@ void ViewerDialog::rotate(int delta)
     m_rotations.insert(path, turns);
     if (m_db && m_db->isOpen())
         m_db->setRotationOverride(path, turns);
+    if (item.isVideo) {
+        updateInfo();
+        return;
+    }
     m_state.resetZoom();
     loadCurrent();
 }
@@ -590,6 +652,13 @@ void ViewerDialog::keyPressEvent(QKeyEvent *event)
         m_state.resetZoom();
         applyZoom();
         return;
+    case Qt::Key_Space:
+        if (!m_items.isEmpty() && m_state.index() < m_items.size() &&
+            m_items[m_state.index()].isVideo && m_mediaStack->currentWidget() == m_video) {
+            m_video->togglePause();
+            return;
+        }
+        break;
     case Qt::Key_F:
         toggleFavorite();
         return;

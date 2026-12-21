@@ -1,12 +1,15 @@
 #include "mainwindow.h"
 
 #include <QApplication>
+#include <clocale>
 
 int main(int argc, char *argv[])
 {
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("PortaGallery"));
     QApplication::setOrganizationName(QStringLiteral("com.photoalbum.photo_gallery"));
+    // libmpv requires LC_NUMERIC=C; Qt sets the locale from the environment.
+    std::setlocale(LC_NUMERIC, "C");
 
     MainWindow window;
     window.show();

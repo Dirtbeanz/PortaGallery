@@ -6,9 +6,10 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets Concurrent Test Network)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets OpenGLWidgets Concurrent Test Network)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SQLITE3 REQUIRED IMPORTED_TARGET sqlite3)
+pkg_check_modules(MPV REQUIRED IMPORTED_TARGET mpv)
 
 add_library(portagallery_core STATIC
     src/apppaths.h
@@ -43,6 +44,8 @@ add_library(portagallery_core STATIC
     src/report.cpp
     src/viewerstate.h
     src/viewerstate.cpp
+    src/videoplayer.h
+    src/videoplayer.cpp
     src/scanner.h
     src/scanner.cpp
     src/thumbnails.h
@@ -65,8 +68,10 @@ qt_add_executable(portagallery
     src/photogridview.cpp
     src/viewerwidget.h
     src/viewerwidget.cpp
+    src/videowidget.h
+    src/videowidget.cpp
 )
-target_link_libraries(portagallery PRIVATE portagallery_core Qt6::Widgets Qt6::Concurrent Qt6::Network)
+target_link_libraries(portagallery PRIVATE portagallery_core Qt6::Widgets Qt6::OpenGLWidgets Qt6::Concurrent Qt6::Network PkgConfig::MPV)
 
 install(TARGETS portagallery RUNTIME DESTINATION bin)
 
@@ -97,4 +102,5 @@ add_qt_test(tst_scanner)
 add_qt_test(tst_thumbnails)
 add_qt_test(tst_transfer)
 add_qt_test(tst_videodate)
+add_qt_test(tst_videoplayer)
 add_qt_test(tst_viewerstate)

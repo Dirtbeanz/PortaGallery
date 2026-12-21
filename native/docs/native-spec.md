@@ -15,9 +15,9 @@ Nothing is uploaded. Local metadata stays on the device.
 
 - **Android:** Kotlin + Jetpack Compose. `minSdk` 26, `compileSdk`/`targetSdk`
   36, JDK 17. Separate Gradle build in `native/android/`.
-- **Linux:** C++20 + Qt 6 Widgets. CMake build in `native/linux/`. Video will
-  use libmpv (not Qt Multimedia). HEIC/RAW thumbnails will use `libheif` and
-  ImageMagick, as in the Flutter app.
+- **Linux:** C++20 + Qt 6 Widgets. CMake build in `native/linux/`. Video
+  uses libmpv (not Qt Multimedia) with software decoding. HEIC/RAW thumbnails
+  will use `libheif` and ImageMagick, as in the Flutter app.
 - The two apps share no source code. Rules live here, not in a shared library.
 
 ## 3. Data compatibility
