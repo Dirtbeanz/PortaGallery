@@ -18,6 +18,12 @@ struct SortMode {
     bool operator==(const SortMode &other) const = default;
 };
 
+/** Date rules shared by sorting and grouping. */
+namespace PhotoDates {
+/** Capture date when present, otherwise the file modified time (spec section 5). */
+qint64 effectiveDateTakenMs(const PhotoItem &photo);
+}
+
 /** Sorts photos with the Android key rules. Ties keep input order. */
 namespace PhotoSorter {
 QVector<PhotoItem> sort(const QVector<PhotoItem> &photos, const SortMode &mode);

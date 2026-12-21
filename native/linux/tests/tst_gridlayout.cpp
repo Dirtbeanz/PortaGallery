@@ -16,6 +16,7 @@ private slots:
     void zoomLevelsClampAndScaleByWidth();
     void zoomLevelsGrowWithEachLevel();
     void defaultSortModeAndLabels();
+    void effectiveDateFallsBackToModifiedTime();
     void sortsByNameCaseInsensitive();
     void sortsByModifiedTime();
     void dateTakenSortFallsBackToModifiedTime();
@@ -23,6 +24,7 @@ private slots:
     void dateKeysChangeWithZoomLevel();
     void groupsByYearMonthAndDayWithMatchingLabels();
     void dateTakenGroupingFallsBackToModifiedTime();
+    void datedAndUndatedPhotosShareGroupsByEffectiveDate();
     void nonDateSortGroupsByModifiedTimeAndKeepsSortOrder();
     void emptyListMakesNoSections();
     void labelsMatchFallbacksAndWeekdays();
@@ -118,6 +120,12 @@ void TestGridLayout::defaultSortModeAndLabels()
     QCOMPARE((SortMode{SortField::Size, SortOrder::Ascending}).label(), QStringLiteral("Size ↑"));
 }
 
+void TestGridLayout::effectiveDateFallsBackToModifiedTime()
+{
+    QCOMPARE(PhotoDates::effectiveDateTakenMs(photo(QStringLiteral("dated.jpg"), 1.0, 500, 900)), 900);
+    QCOMPARE(PhotoDates::effectiveDateTakenMs(photo(QStringLiteral("undated.jpg"), 1.0, 700, std::nullopt)), 700);
+}
+
 void TestGridLayout::sortsByNameCaseInsensitive()
 {
     const QVector<PhotoItem> input = {photo(QStringLiteral("banana.jpg")),
@@ -207,9 +215,38 @@ void TestGridLayout::dateTakenGroupingFallsBackToModifiedTime()
         photo(QStringLiteral("taken.jpg"), 1.0, 1, millis(2024, 3, 4)),
         photo(QStringLiteral("undated.jpg"), 1.0, millis(2022, 1, 15)),
     };
+    const QStringList descendingHeaders[4] = {
+        {"2024", "2022"},
+        {"March 2024", "January 2022"},
+        {"Monday, March 4, 2024", "Saturday, January 15, 2022"},
+        {"Monday, March 4, 2024", "Saturday, January 15, 2022"},
+    };
+    for (int zoom = 0; zoom <= 3; zoom++) {
+        const QVector<DateSection> descending = DateGrouper::buildSections(
+            photos, {SortField::DateTaken, SortOrder::Descending}, zoom);
+        QCOMPARE(headers(descending), descendingHeaders[zoom]);
+        QCOMPARE(names(descending[1].photos), QStringList({"undated.jpg"}));
+
+        const QVector<DateSection> ascending = DateGrouper::buildSections(
+            photos, {SortField::DateTaken, SortOrder::Ascending}, zoom);
+        QStringList reversed = descendingHeaders[zoom];
+        std::reverse(reversed.begin(), reversed.end());
+        QCOMPARE(headers(ascending), reversed);
+        QCOMPARE(names(ascending[0].photos), QStringList({"undated.jpg"}));
+    }
+}
+
+void TestGridLayout::datedAndUndatedPhotosShareGroupsByEffectiveDate()
+{
+    const QVector<PhotoItem> photos = {
+        photo(QStringLiteral("dated.jpg"), 1.0, millis(2021, 1, 1), millis(2024, 3, 4, 10)),
+        photo(QStringLiteral("undated.jpg"), 1.0, millis(2024, 3, 4, 18)),
+    };
     const QVector<DateSection> sections =
-        DateGrouper::buildSections(photos, {SortField::DateTaken, SortOrder::Descending}, 0);
-    QCOMPARE(headers(sections), QStringList({"2024", "2022"}));
+        DateGrouper::buildSections(photos, {SortField::DateTaken, SortOrder::Descending}, 2);
+    QCOMPARE(sections.size(), 1);
+    QCOMPARE(sections[0].header, QStringLiteral("Monday, March 4, 2024"));
+    QCOMPARE(names(sections[0].photos), QStringList({"dated.jpg", "undated.jpg"}));
 }
 
 void TestGridLayout::nonDateSortGroupsByModifiedTimeAndKeepsSortOrder()

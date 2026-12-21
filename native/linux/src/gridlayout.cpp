@@ -45,6 +45,11 @@ QString SortMode::label() const
                                                        : QStringLiteral(" ↓"));
 }
 
+qint64 PhotoDates::effectiveDateTakenMs(const PhotoItem &photo)
+{
+    return photo.dateTakenMs.value_or(photo.modifiedAtMs);
+}
+
 QVector<PhotoItem> PhotoSorter::sort(const QVector<PhotoItem> &photos, const SortMode &mode)
 {
     const auto compare = [&](const PhotoItem &a, const PhotoItem &b) {
@@ -57,8 +62,8 @@ QVector<PhotoItem> PhotoSorter::sort(const QVector<PhotoItem> &photos, const Sor
             result = a.modifiedAtMs < b.modifiedAtMs ? -1 : (a.modifiedAtMs > b.modifiedAtMs ? 1 : 0);
             break;
         case SortField::DateTaken: {
-            const qint64 da = a.dateTakenMs.value_or(a.modifiedAtMs);
-            const qint64 db = b.dateTakenMs.value_or(b.modifiedAtMs);
+            const qint64 da = PhotoDates::effectiveDateTakenMs(a);
+            const qint64 db = PhotoDates::effectiveDateTakenMs(b);
             result = da < db ? -1 : (da > db ? 1 : 0);
             break;
         }
@@ -144,7 +149,7 @@ QVector<DateSection> DateGrouper::buildSections(const QVector<PhotoItem> &photos
     QMap<QString, QVector<PhotoItem>> groups;
     for (const PhotoItem &photo : photos) {
         const qint64 millis = mode.field == SortField::DateTaken
-                                  ? photo.dateTakenMs.value_or(photo.modifiedAtMs)
+                                  ? PhotoDates::effectiveDateTakenMs(photo)
                                   : photo.modifiedAtMs;
         groups[dateKey(millis, zoomLevel)].push_back(photo);
     }

@@ -11,7 +11,7 @@ Status note: [x] items are done on Android unless marked otherwise.
 - [x] SQLite v9 open, migrate, read, write (shared schema)
 - [x] Folder scan: extension rules, hidden, `.nomedia`, `.trash`, symlinks
 - [x] EXIF date parse (JPEG, HEIC) and video creation date
-- [ ] Modified-time fallback for files without a date
+- [x] Modified-time fallback for files without a date
 - [x] Date overrides
 - [~] EXIF orientation and aspect ratio (JPEG header reader done; HEIC/RAW sizes pending)
 - [x] Thumbnail cache (FNV-1a key, 320 px, quality 70, atomic, max 3 jobs)
