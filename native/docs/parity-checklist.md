@@ -13,7 +13,7 @@ Status note: [x] items are done on Android unless marked otherwise.
 - [x] EXIF date parse (JPEG, HEIC) and video creation date
 - [x] Modified-time fallback for files without a date
 - [x] Date overrides
-- [~] EXIF orientation and aspect ratio (Linux: JPEG, HEIC and TIFF-based RAW sizes done; Android HEIC/RAW sizes pending)
+- [x] EXIF orientation and aspect ratio (JPEG, HEIC, and TIFF-based RAW sizes)
 - [x] Thumbnail cache (FNV-1a key, 320 px, quality 70, atomic, max 3 jobs)
 - [x] Embedded EXIF thumbnail fast path
 - [x] Thumbnail ratio check and regeneration

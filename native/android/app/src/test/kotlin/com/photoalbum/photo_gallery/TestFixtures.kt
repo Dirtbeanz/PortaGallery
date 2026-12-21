@@ -25,18 +25,21 @@ object TestFixtures {
         return concat(be32(content.size + 8), type.toByteArray(Charsets.US_ASCII), content)
     }
 
-    /** TIFF block with optional IFD0 DateTime (0x0132) and Exif IFD dates. */
+    /** TIFF block with optional IFD0 orientation, DateTime (0x0132) and Exif IFD dates. */
     fun tiff(
         little: Boolean = true,
         modification: String? = null,
         original: String? = null,
         digitized: String? = null,
+        orientation: Int = 1,
     ): ByteArray {
         val exifEntries = listOfNotNull(
             original?.let { 0x9003 to it },
             digitized?.let { 0x9004 to it },
         )
-        val ifd0Count = (if (modification != null) 1 else 0) + (if (exifEntries.isNotEmpty()) 1 else 0)
+        val ifd0Count = (if (orientation != 1) 1 else 0) +
+            (if (modification != null) 1 else 0) +
+            (if (exifEntries.isNotEmpty()) 1 else 0)
         val ifd0Offset = 8
         val ifd0Size = 2 + 12 * ifd0Count + 4
         val exifIfdOffset = ifd0Offset + ifd0Size
@@ -83,6 +86,14 @@ object TestFixtures {
         put32(4, ifd0Offset)
         put16(ifd0Offset, ifd0Count)
         var e = ifd0Offset + 2
+        if (orientation != 1) {
+            put16(e, 0x0112)
+            put16(e + 2, 3)
+            put32(e + 4, 1)
+            put16(e + 8, orientation)
+            put16(e + 10, 0)
+            e += 12
+        }
         if (modification != null) {
             put16(e, 0x0132)
             put16(e + 2, 2)
@@ -441,60 +452,196 @@ object TestFixtures {
         return out
     }
 
-    /** Minimal HEIC container with a meta/iinf/iloc Exif item. */
-    fun heicWithExifDate(date: String): ByteArray {
-        val dateBytes = ByteArray(20)
-        date.toByteArray(Charsets.US_ASCII).copyInto(dateBytes)
-        val tiffBytes = concat(
-            byteArrayOf(0x49, 0x49, 0x2A, 0x00, 8, 0, 0, 0),
-            byteArrayOf(1, 0), // IFD0 count
-            byteArrayOf(0x69, 0x87.toByte()), // 0x8769
-            byteArrayOf(4, 0),
-            byteArrayOf(1, 0, 0, 0),
-            byteArrayOf(26, 0, 0, 0),
-            byteArrayOf(0, 0, 0, 0),
-            byteArrayOf(1, 0), // Exif IFD count
-            byteArrayOf(0x03, 0x90.toByte()), // 0x9003
-            byteArrayOf(2, 0),
-            byteArrayOf(20, 0, 0, 0),
-            byteArrayOf(44, 0, 0, 0),
-            byteArrayOf(0, 0, 0, 0),
-            dateBytes,
-        )
-        val exifItem = concat(byteArrayOf(0, 0, 0, 6), tiffBytes)
+    data class HeicSizeSpec(
+        val width: Int = 0,
+        val height: Int = 0,
+        val orientation: Int = 1,
+        val irot: Int = -1,
+        val decoyWidth: Int = 0,
+        val decoyHeight: Int = 0,
+        val extraPad: Int = 0,
+        val date: String? = null,
+    )
+
+    /** Minimal HEIC container with meta/iprp/ispe, pitm/ipma, and an Exif item. */
+    fun heicWithSize(s: HeicSizeSpec): ByteArray {
+        val hasExifItem = s.date != null || s.orientation != 1
+        val hasSize = s.width > 0 && s.height > 0
+        val exifId = 1
+        val imageId = if (hasExifItem) 2 else 1
+
+        val exifItem = ByteArrayOutputStream()
+        if (hasExifItem) {
+            exifItem.write(be32(6))
+            exifItem.write(tiff(original = s.date, orientation = s.orientation))
+        }
+
         val ftyp = box(
             "ftyp",
             "heic".toByteArray(Charsets.US_ASCII),
             ByteArray(4),
             "mif1".toByteArray(Charsets.US_ASCII),
         )
-        val infe = box(
+
+        var pitm = ByteArray(0)
+        var iprp = ByteArray(0)
+        if (hasSize) {
+            pitm = box("pitm", ByteArray(4), be16(imageId))
+            val ipco = ByteArrayOutputStream()
+            var nextIndex = 1
+            if (s.decoyWidth > 0 && s.decoyHeight > 0) {
+                ipco.write(box("ispe", ByteArray(4), be32(s.decoyWidth), be32(s.decoyHeight)))
+                nextIndex++
+            }
+            val irotIndex = if (s.irot >= 0) nextIndex++ else 0
+            if (s.irot >= 0) ipco.write(box("irot", byteArrayOf((s.irot and 3).toByte())))
+            val ispeIndex = nextIndex
+            ipco.write(box("ispe", ByteArray(4), be32(s.width), be32(s.height)))
+
+            val ipma = ByteArrayOutputStream()
+            ipma.write(byteArrayOf(0, 0, 0, 0))
+            ipma.write(be32(1))
+            ipma.write(be16(imageId))
+            ipma.write(byteArrayOf((if (irotIndex > 0) 2 else 1).toByte()))
+            if (irotIndex > 0) ipma.write(byteArrayOf(irotIndex.toByte()))
+            ipma.write(byteArrayOf(ispeIndex.toByte()))
+            iprp = box(
+                "iprp",
+                box("ipco", ipco.toByteArray()),
+                box("ipma", ipma.toByteArray()),
+            )
+        }
+
+        fun infe(id: Int, type: String): ByteArray = box(
             "infe",
-            byteArrayOf(2, 0, 0, 0, 0, 1, 0, 0),
-            "Exif".toByteArray(Charsets.US_ASCII),
+            byteArrayOf(2, 0, 0, 0),
+            be16(id),
+            be16(0),
+            type.toByteArray(Charsets.US_ASCII),
             byteArrayOf(0),
         )
-        val iinf = box(
-            "iinf",
-            byteArrayOf(0, 0, 0, 0, 0, 1),
-            infe,
-        )
-        val exifItemOffset = ftyp.size + 81
-        val ilocBody = concat(
-            byteArrayOf(0, 0, 0, 0),
-            byteArrayOf(0x44, 0x40),
-            byteArrayOf(0, 1),
-            byteArrayOf(0, 1),
-            byteArrayOf(0, 0),
-            be32(exifItemOffset),
-            byteArrayOf(0, 1),
-            be32(0),
-            be32(exifItem.size),
-        )
-        val iloc = box("iloc", ilocBody)
-        val meta = box("meta", byteArrayOf(0, 0, 0, 0), iinf, iloc)
-        check(ftyp.size + meta.size == exifItemOffset) { "HEIC layout changed" }
-        return concat(ftyp, meta, exifItem)
+
+        val iinfBody = ByteArrayOutputStream()
+        iinfBody.write(byteArrayOf(0, 0, 0, 0))
+        iinfBody.write(be16((if (hasSize) 1 else 0) + (if (hasExifItem) 1 else 0)))
+        if (hasSize) iinfBody.write(infe(imageId, "hvc1"))
+        if (hasExifItem) iinfBody.write(infe(exifId, "Exif"))
+        val iinf = box("iinf", iinfBody.toByteArray())
+
+        val pad = if (s.extraPad > 0) box("free", ByteArray(s.extraPad)) else ByteArray(0)
+        val ilocSize = 8 + 4 + 2 + 2 + (if (hasExifItem) 18 else 0)
+        val metaSize = 8 + 4 + pitm.size + iinf.size + ilocSize + iprp.size
+        val exifItemOffset = ftyp.size + metaSize + pad.size
+
+        val ilocBody = ByteArrayOutputStream()
+        ilocBody.write(byteArrayOf(0, 0, 0, 0, 0x44, 0x40))
+        ilocBody.write(be16(if (hasExifItem) 1 else 0))
+        if (hasExifItem) {
+            ilocBody.write(be16(exifId))
+            ilocBody.write(be16(0))
+            ilocBody.write(be32(exifItemOffset))
+            ilocBody.write(be16(1))
+            ilocBody.write(be32(0))
+            ilocBody.write(be32(exifItem.size()))
+        }
+        val iloc = box("iloc", ilocBody.toByteArray())
+        val meta = box("meta", ByteArray(4), pitm, iinf, iloc, iprp)
+        check(ftyp.size + meta.size + pad.size == exifItemOffset) { "HEIC layout changed" }
+        return concat(ftyp, meta, pad, exifItem.toByteArray())
+    }
+
+    /** Minimal HEIC container with a meta/iinf/iloc Exif item. */
+    fun heicWithExifDate(date: String, extraPad: Int = 0): ByteArray =
+        heicWithSize(HeicSizeSpec(date = date, extraPad = extraPad))
+
+    data class RawTiffSpec(
+        val width: Int = 0,
+        val height: Int = 0,
+        val orientation: Int = 1,
+        val subWidth: Int = 0,
+        val subHeight: Int = 0,
+        val exifWidth: Int = 0,
+        val exifHeight: Int = 0,
+        val bigEndian: Boolean = false,
+        val orfMagic: Boolean = false,
+    )
+
+    /** Minimal TIFF-based RAW header with optional SubIFD and Exif dimension tags. */
+    fun rawTiffWithDimensions(s: RawTiffSpec): ByteArray {
+        val hasMain = s.width > 0 && s.height > 0
+        val hasSub = s.subWidth > 0 && s.subHeight > 0
+        val hasExif = s.exifWidth > 0 && s.exifHeight > 0
+        var n0 = 0
+        if (hasMain) n0 += 2
+        if (s.orientation != 1) n0++
+        if (hasSub) n0++
+        if (hasExif) n0++
+        val ifd0 = 8
+        val ifd0End = ifd0 + 2 + 12 * n0 + 4
+        val subIfd = ifd0End
+        val subEnd = if (hasSub) subIfd + 2 + 12 * 2 + 4 else subIfd
+        val exifIfd = subEnd
+        val exifEnd = if (hasExif) exifIfd + 2 + 12 * 2 + 4 else exifIfd
+        val be = s.bigEndian
+        val out = ByteArrayOutputStream()
+        fun put16e(v: Int) {
+            if (be) {
+                out.write(be16(v))
+            } else {
+                out.write(v and 0xFF)
+                out.write((v ushr 8) and 0xFF)
+            }
+        }
+        fun put32e(v: Int) {
+            if (be) {
+                out.write(be32(v))
+            } else {
+                out.write(v and 0xFF)
+                out.write((v ushr 8) and 0xFF)
+                out.write((v ushr 16) and 0xFF)
+                out.write((v ushr 24) and 0xFF)
+            }
+        }
+        fun entry(tag: Int, type: Int, count: Int, value: Int) {
+            put16e(tag)
+            put16e(type)
+            put32e(count)
+            put32e(value)
+        }
+        fun shortEntry(tag: Int, value: Int) {
+            put16e(tag)
+            put16e(3)
+            put32e(1)
+            put16e(value)
+            put16e(0)
+        }
+        out.write((if (be) "MM" else "II").toByteArray(Charsets.US_ASCII))
+        put16e(if (s.orfMagic) 0x4F52 else 0x002A)
+        put32e(8)
+        put16e(n0)
+        if (hasMain) {
+            entry(0x0100, 4, 1, s.width)
+            entry(0x0101, 4, 1, s.height)
+        }
+        if (s.orientation != 1) shortEntry(0x0112, s.orientation)
+        if (hasSub) entry(0x014A, 4, 1, subIfd)
+        if (hasExif) entry(0x8769, 4, 1, exifIfd)
+        put32e(0)
+        check(out.size() == ifd0End) { "TIFF IFD0 layout changed" }
+        if (hasSub) {
+            put16e(2)
+            entry(0x0100, 4, 1, s.subWidth)
+            entry(0x0101, 4, 1, s.subHeight)
+            put32e(0)
+        }
+        if (hasExif) {
+            put16e(2)
+            entry(0xA002, 4, 1, s.exifWidth)
+            entry(0xA003, 4, 1, s.exifHeight)
+            put32e(0)
+        }
+        check(out.size() == exifEnd) { "TIFF Exif layout changed" }
+        return out.toByteArray()
     }
 
     /** Minimal MP4 with an mvhd creation time (seconds since 1904 UTC). */

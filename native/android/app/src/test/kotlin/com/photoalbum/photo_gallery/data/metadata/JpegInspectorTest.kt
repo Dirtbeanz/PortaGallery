@@ -128,4 +128,114 @@ class JpegInspectorTest {
             byteArrayOf(0xFF.toByte(), 0xD9.toByte())
         assertArrayEquals(expected, result.bytes)
     }
+
+    private fun heicDims(spec: TestFixtures.HeicSizeSpec): JpegInspector.Dimensions? {
+        val bytes = TestFixtures.heicWithSize(spec)
+        val file = write("size.heic", bytes)
+        val fromBytes = JpegInspector.dimensionsFromHeic(bytes)
+        val fromFile = JpegInspector.readDimensions(file)
+        assertEquals(fromBytes, fromFile)
+        return fromFile
+    }
+
+    @Test
+    fun readsHeicDimensions() {
+        val plain = TestFixtures.HeicSizeSpec(width = 400, height = 300)
+        var d = heicDims(plain)!!
+        assertEquals(400, d.width)
+        assertEquals(300, d.height)
+
+        d = heicDims(plain.copy(orientation = 6))!!
+        assertEquals(300, d.width)
+        assertEquals(400, d.height)
+
+        d = heicDims(plain.copy(orientation = 3))!!
+        assertEquals(400, d.width)
+        assertEquals(300, d.height)
+
+        d = heicDims(plain.copy(irot = 1))!!
+        assertEquals(300, d.width)
+        assertEquals(400, d.height)
+
+        d = heicDims(plain.copy(irot = 2))!!
+        assertEquals(400, d.width)
+        assertEquals(300, d.height)
+
+        // EXIF orientation and irot both quarter-turn: swap only once.
+        d = heicDims(plain.copy(orientation = 6, irot = 1))!!
+        assertEquals(300, d.width)
+        assertEquals(400, d.height)
+
+        // ipma links the primary item to the second ispe, skipping the decoy.
+        d = heicDims(plain.copy(decoyWidth = 100, decoyHeight = 50, orientation = 8))!!
+        assertEquals(300, d.width)
+        assertEquals(400, d.height)
+
+        // The Exif item sits past a large padding in the 1 MB header read.
+        d = heicDims(
+            plain.copy(width = 640, height = 480, orientation = 6, extraPad = 128 * 1024),
+        )!!
+        assertEquals(480, d.width)
+        assertEquals(640, d.height)
+
+        assertNull(JpegInspector.dimensionsFromHeic(TestFixtures.heicWithExifDate("2019:07:04 12:34:56")))
+        assertNull(JpegInspector.dimensionsFromHeic(TestFixtures.heicWithSize(TestFixtures.HeicSizeSpec())))
+        assertNull(JpegInspector.dimensionsFromHeic(TestFixtures.heicWithSize(plain).copyOf(20)))
+    }
+
+    private fun rawDims(spec: TestFixtures.RawTiffSpec, name: String): JpegInspector.Dimensions? {
+        val bytes = TestFixtures.rawTiffWithDimensions(spec)
+        val file = write(name, bytes)
+        val fromBytes = JpegInspector.dimensionsFromTiffRaw(bytes)
+        val fromFile = JpegInspector.readDimensions(file)
+        assertEquals(fromBytes, fromFile)
+        return fromFile
+    }
+
+    @Test
+    fun readsRawTiffDimensions() {
+        val dng = TestFixtures.RawTiffSpec(width = 6000, height = 4000)
+        var d = rawDims(dng, "photo.dng")!!
+        assertEquals(6000, d.width)
+        assertEquals(4000, d.height)
+
+        d = rawDims(dng.copy(orientation = 6), "portrait.cr2")!!
+        assertEquals(4000, d.width)
+        assertEquals(6000, d.height)
+
+        d = rawDims(dng.copy(bigEndian = true), "big.nef")!!
+        assertEquals(6000, d.width)
+        assertEquals(4000, d.height)
+
+        // DNG: IFD0 holds a small preview, the SubIFD holds the full-size raw.
+        val sub = TestFixtures.RawTiffSpec(
+            width = 160,
+            height = 120,
+            subWidth = 6000,
+            subHeight = 4000,
+            orientation = 8,
+        )
+        d = rawDims(sub, "full.dng")!!
+        assertEquals(4000, d.width)
+        assertEquals(6000, d.height)
+
+        // Exif PixelX/Y dimensions are used when ImageWidth/Length are absent.
+        d = rawDims(TestFixtures.RawTiffSpec(exifWidth = 3000, exifHeight = 2000), "exif.arw")!!
+        assertEquals(3000, d.width)
+        assertEquals(2000, d.height)
+
+        val orf = TestFixtures.RawTiffSpec(width = 4640, height = 3472, orfMagic = true)
+        d = rawDims(orf, "photo.orf")!!
+        assertEquals(4640, d.width)
+        assertEquals(3472, d.height)
+
+        assertNull(rawDims(TestFixtures.RawTiffSpec(orientation = 6), "empty.dng"))
+
+        val png = write(
+            "plain.png",
+            byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A),
+        )
+        assertNull(JpegInspector.readDimensions(png))
+        assertNull(JpegInspector.readDimensions(File(root, "missing.dng")))
+    }
 }

@@ -57,3 +57,18 @@ internal fun hasExifHeader(b: ByteArray, start: Int): Boolean =
     start >= 0 && start + 4 <= b.size &&
         b[start] == 'E'.code.toByte() && b[start + 1] == 'x'.code.toByte() &&
         b[start + 2] == 'i'.code.toByte() && b[start + 3] == 'f'.code.toByte()
+
+/** Index of a TIFF header (II*\0 or MM\0*) in the first 64 bytes, or -1. */
+internal fun findTiffHeader(b: ByteArray): Int {
+    val end = minOf(b.size - 3, 64)
+    var i = 0
+    while (i < end) {
+        val ii = b[i] == 0x49.toByte() && b[i + 1] == 0x49.toByte() &&
+            b[i + 2] == 0x2A.toByte() && b[i + 3] == 0x00.toByte()
+        val mm = b[i] == 0x4D.toByte() && b[i + 1] == 0x4D.toByte() &&
+            b[i + 2] == 0x00.toByte() && b[i + 3] == 0x2A.toByte()
+        if (ii || mm) return i
+        i++
+    }
+    return -1
+}

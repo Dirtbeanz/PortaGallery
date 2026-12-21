@@ -143,13 +143,13 @@ object ExifDates {
             val header = if (read == prefixLen) prefix else prefix.copyOf(read)
             if (!JpegInspector.isHeic(header)) return null
 
-            val meta = findBox(header, 0, header.size, "meta") ?: return null
+            val meta = HeicBoxes.find(header, 0, header.size, "meta") ?: return null
             val metaStart = meta.start + 4
             if (metaStart > meta.end) return null
-            val iinf = findBox(header, metaStart, meta.end, "iinf") ?: return null
-            val iloc = findBox(header, metaStart, meta.end, "iloc") ?: return null
-            val itemId = heicExifItemId(header, iinf.start, iinf.end) ?: return null
-            val extent = heicItemExtent(header, iloc.start, iloc.end, itemId) ?: return null
+            val iinf = HeicBoxes.find(header, metaStart, meta.end, "iinf") ?: return null
+            val iloc = HeicBoxes.find(header, metaStart, meta.end, "iloc") ?: return null
+            val itemId = HeicBoxes.exifItemId(header, iinf.start, iinf.end) ?: return null
+            val extent = HeicBoxes.itemExtent(header, iloc.start, iloc.end, itemId) ?: return null
             val offset = extent.first
             val length = extent.second
             if (offset < 0 || length <= 0 || offset + length > fileLength) return null
@@ -170,21 +170,7 @@ object ExifDates {
                 payload = if (got == toRead) buf else buf.copyOf(got)
             }
 
-            var tiff = -1
-            val searchEnd = minOf(payload.size, 64)
-            var i = 0
-            while (i + 4 <= payload.size && i < searchEnd) {
-                val p = payload
-                val ii = p[i] == 0x49.toByte() && p[i + 1] == 0x49.toByte() &&
-                    p[i + 2] == 0x2A.toByte() && p[i + 3] == 0x00.toByte()
-                val mm = p[i] == 0x4D.toByte() && p[i + 1] == 0x4D.toByte() &&
-                    p[i + 2] == 0x00.toByte() && p[i + 3] == 0x2A.toByte()
-                if (ii || mm) {
-                    tiff = i
-                    break
-                }
-                i++
-            }
+            val tiff = findTiffHeader(payload)
             if (tiff < 0) return null
             return parseTiffDate(payload, tiff)
         } catch (_: Exception) {
@@ -195,144 +181,6 @@ object ExifDates {
             } catch (_: Exception) {
             }
         }
-    }
-
-    private class Box(val type: String, val start: Int, val end: Int)
-
-    private fun nextBox(b: ByteArray, off: Int, limit: Int): Box? {
-        if (off + 8 > limit) return null
-        var size = u32be(b, off)
-        val type = String(b, off + 4, 4, Charsets.US_ASCII)
-        var contentStart = off + 8
-        if (size == 1L) {
-            if (off + 16 > limit) return null
-            val hi = u32be(b, off + 8)
-            val lo = u32be(b, off + 12)
-            size = (hi shl 32) or lo
-            contentStart = off + 16
-        } else if (size == 0L) {
-            size = (limit - off).toLong()
-        }
-        if (size < 8 || off + size > limit.toLong()) return null
-        return Box(type, contentStart, (off + size).toInt())
-    }
-
-    private fun findBox(b: ByteArray, start: Int, end: Int, type: String): Box? {
-        var off = start
-        while (off < end) {
-            val box = nextBox(b, off, end) ?: return null
-            if (box.type == type) return box
-            off = box.end
-        }
-        return null
-    }
-
-    private fun heicExifItemId(b: ByteArray, iinfStart: Int, iinfEnd: Int): Int? {
-        try {
-            if (iinfStart + 4 > iinfEnd) return null
-            val version = b[iinfStart].toInt() and 0xFF
-            var p = iinfStart + 4
-            val count: Int
-            if (version == 0) {
-                if (p + 2 > iinfEnd) return null
-                count = ((b[p].toInt() and 0xFF) shl 8) or (b[p + 1].toInt() and 0xFF)
-                p += 2
-            } else {
-                if (p + 4 > iinfEnd) return null
-                count = u32be(b, p).toInt()
-                p += 4
-            }
-            var i = 0
-            while (i < count && p < iinfEnd) {
-                val box = nextBox(b, p, iinfEnd) ?: return null
-                if (box.type == "infe" && box.start + 12 <= box.end) {
-                    val infeVersion = b[box.start].toInt() and 0xFF
-                    if (infeVersion >= 2) {
-                        val itemId = ((b[box.start + 4].toInt() and 0xFF) shl 8) or
-                            (b[box.start + 5].toInt() and 0xFF)
-                        val itemType = String(b, box.start + 8, 4, Charsets.US_ASCII)
-                        if (itemType == "Exif") return itemId
-                    }
-                }
-                p = box.end
-                i++
-            }
-        } catch (_: Exception) {
-        }
-        return null
-    }
-
-    private fun heicItemExtent(b: ByteArray, ilocStart: Int, ilocEnd: Int, itemId: Int): Pair<Long, Long>? {
-        try {
-            if (ilocStart + 8 > ilocEnd) return null
-            val version = b[ilocStart].toInt() and 0xFF
-            var p = ilocStart + 4
-            val sizes = b[p].toInt() and 0xFF
-            val sizes2 = b[p + 1].toInt() and 0xFF
-            p += 2
-            val offsetSize = sizes shr 4
-            val lengthSize = sizes and 0x0F
-            val baseOffsetSize = sizes2 shr 4
-            val indexSize = if (version >= 1) sizes2 and 0x0F else 0
-
-            val itemCount: Int
-            if (version < 2) {
-                if (p + 2 > ilocEnd) return null
-                itemCount = ((b[p].toInt() and 0xFF) shl 8) or (b[p + 1].toInt() and 0xFF)
-                p += 2
-            } else {
-                if (p + 4 > ilocEnd) return null
-                itemCount = u32be(b, p).toInt()
-                p += 4
-            }
-
-            var i = 0
-            while (i < itemCount && p < ilocEnd) {
-                val id: Int
-                if (version < 2) {
-                    if (p + 2 > ilocEnd) return null
-                    id = ((b[p].toInt() and 0xFF) shl 8) or (b[p + 1].toInt() and 0xFF)
-                    p += 2
-                } else {
-                    if (p + 4 > ilocEnd) return null
-                    id = u32be(b, p).toInt()
-                    p += 4
-                }
-                if (version >= 1) p += 2
-                if (p + 2 > ilocEnd) return null
-                p += 2
-                val baseOffset = readSizedInt(b, p, baseOffsetSize)
-                p += baseOffsetSize
-                if (baseOffset == null || p + 2 > ilocEnd) return null
-                val extentCount = ((b[p].toInt() and 0xFF) shl 8) or (b[p + 1].toInt() and 0xFF)
-                p += 2
-                var e = 0
-                while (e < extentCount && p < ilocEnd) {
-                    if (version >= 1 && indexSize > 0) p += indexSize
-                    val extentOffset = readSizedInt(b, p, offsetSize)
-                    p += offsetSize
-                    val extentLength = readSizedInt(b, p, lengthSize)
-                    p += lengthSize
-                    if (extentOffset == null || extentLength == null) return null
-                    if (id == itemId) return (baseOffset + extentOffset) to extentLength
-                    e++
-                }
-                i++
-            }
-        } catch (_: Exception) {
-        }
-        return null
-    }
-
-    private fun readSizedInt(b: ByteArray, p: Int, size: Int): Long? {
-        if (size == 0) return 0L
-        if (p < 0 || size > 8 || p + size > b.size) return null
-        var value = 0L
-        for (i in 0 until size) {
-            value = (value shl 8) or (b[p + i].toLong() and 0xFF)
-            if (value < 0) return null
-        }
-        return value
     }
 
 }
