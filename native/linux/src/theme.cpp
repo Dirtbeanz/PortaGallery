@@ -133,6 +133,7 @@ QLabel#pageTitle { font-size: 19px; font-weight: bold; }
 QLabel#sectionHeader { color: @muted; font-size: 12px; font-weight: bold; padding: 14px 2px 4px 2px; }
 QLabel[hint="true"] { color: @muted; font-size: 13px; padding: 0 0 2px 0; }
 QLabel[muted="true"] { color: @muted; }
+QLabel#selectionCount { color: @accent; font-weight: 600; padding: 0 4px; }
 
 QTabBar#mainTabs { background: transparent; }
 QTabBar#mainTabs::tab { background: transparent; color: @muted; padding: 8px 14px; margin: 2px; border: none; border-radius: 8px; }

@@ -6,7 +6,10 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
+#include <QImageReader>
+#include <QProcess>
 #include <QRegularExpression>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -18,6 +21,11 @@ private slots:
     void buildsAndReusesThumbnail();
     void usesEmbeddedThumbnailFastPath();
     void rebuildsWrongAspectRatio();
+    void makesVideoThumbnailAndReusesItWithoutSource();
+    void trustedRatioUsesCachedThumbWithoutSource();
+    void trustedRatioPolicyMatchesKnownMetadata();
+    void unknownRatioKeepsCachedThumbForPng();
+    void fallsBackToMagickForUnsupportedImage();
 };
 
 static PhotoItem itemFor(const QString &path)
@@ -108,6 +116,141 @@ void TestThumbnails::rebuildsWrongAspectRatio()
     const QImage image(target);
     QCOMPARE(image.width(), 320);
     QCOMPARE(image.height(), 160);
+}
+
+void TestThumbnails::makesVideoThumbnailAndReusesItWithoutSource()
+{
+    const QString ffmpeg = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+    if (ffmpeg.isEmpty())
+        QSKIP("ffmpeg is not installed");
+    QTemporaryDir temp;
+    const QString clip = QDir(temp.path()).filePath(QStringLiteral("clip.mp4"));
+    QProcess process;
+    process.start(ffmpeg, {
+        QStringLiteral("-nostdin"), QStringLiteral("-hide_banner"),
+        QStringLiteral("-loglevel"), QStringLiteral("error"),
+        QStringLiteral("-f"), QStringLiteral("lavfi"),
+        QStringLiteral("-i"), QStringLiteral("color=c=red:s=160x90:d=2:r=10"),
+        QStringLiteral("-pix_fmt"), QStringLiteral("yuv420p"),
+        QStringLiteral("-y"), clip,
+    });
+    QVERIFY(process.waitForStarted(5000));
+    QVERIFY(process.waitForFinished(30000));
+    QVERIFY2(process.exitCode() == 0 && process.exitStatus() == QProcess::NormalExit,
+             process.readAllStandardError().constData());
+    QVERIFY(QFileInfo::exists(clip));
+
+    ThumbnailCache cache(QDir(temp.path()).filePath(QStringLiteral("thumbs")));
+    PhotoItem item = itemFor(clip);
+    item.isVideo = true;
+    item.aspectRatio = 1.0;
+    const QString thumb = cache.get(item, -1.0);
+    QVERIFY(!thumb.isEmpty());
+    QVERIFY(QFileInfo::exists(thumb));
+    const QImage image(thumb);
+    QVERIFY(!image.isNull());
+    QCOMPARE(image.width(), 160);
+    QCOMPARE(image.height(), 90);
+    const QColor center = image.pixelColor(image.width() / 2, image.height() / 2);
+    QVERIFY2(center.red() > 150, qPrintable(center.name()));
+    QVERIFY2(center.green() < 100, qPrintable(center.name()));
+    QVERIFY2(center.blue() < 100, qPrintable(center.name()));
+
+    // Cached video thumbnails stay valid after the source is gone.
+    QVERIFY(QFile::remove(clip));
+    QCOMPARE(cache.get(item, -1.0), thumb);
+    const QImage again(thumb);
+    QVERIFY(!again.isNull());
+}
+
+void TestThumbnails::trustedRatioUsesCachedThumbWithoutSource()
+{
+    QTemporaryDir temp;
+    const QString source = writeBytes(temp.path(), QStringLiteral("wide.jpg"),
+                                      TestData::solidJpeg(1000, 500));
+    ThumbnailCache cache(QDir(temp.path()).filePath(QStringLiteral("thumbs")));
+    const PhotoItem item = itemFor(source);
+    const QString thumb = cache.get(item, 2.0);
+    QVERIFY(QFileInfo::exists(thumb));
+    QVERIFY(QFile::remove(source));
+    QCOMPARE(cache.get(item, 2.0), thumb);
+    const QImage image(thumb);
+    QCOMPARE(image.width(), 320);
+    QCOMPARE(image.height(), 160);
+}
+
+void TestThumbnails::trustedRatioPolicyMatchesKnownMetadata()
+{
+    PhotoItem item;
+    item.path = QStringLiteral("/fixture/pic.jpg");
+    item.aspectRatio = 1.5;
+    item.aspectRatioKnown = false;
+    QCOMPARE(trustedRatioFor(item), -1.0);
+    item.aspectRatioKnown = true;
+    QCOMPARE(trustedRatioFor(item), 1.5);
+    item.aspectRatio = 1.0;
+    QCOMPARE(trustedRatioFor(item), 1.0);
+    item.isVideo = true;
+    QCOMPARE(trustedRatioFor(item), -1.0);
+    item.isVideo = false;
+    item.aspectRatio = 1.0 / 0.0;
+    QCOMPARE(trustedRatioFor(item), -1.0);
+    item.aspectRatio = 0.0;
+    QCOMPARE(trustedRatioFor(item), -1.0);
+}
+
+void TestThumbnails::unknownRatioKeepsCachedThumbForPng()
+{
+    QTemporaryDir temp;
+    // Exif metadata does not size PNG files, so the ratio is unknown.
+    const QString source = QDir(temp.path()).filePath(QStringLiteral("wide.png"));
+    QImage img(400, 200, QImage::Format_RGB32);
+    img.fill(QColor(40, 120, 200));
+    QVERIFY(img.save(source, "PNG"));
+    PhotoItem item = itemFor(source);
+    item.aspectRatio = 1.0;
+    item.aspectRatioKnown = false;
+    QCOMPARE(trustedRatioFor(item), -1.0);
+
+    ThumbnailCache cache(QDir(temp.path()).filePath(QStringLiteral("thumbs")));
+    const QString thumb = cache.get(item, trustedRatioFor(item));
+    QVERIFY(QFileInfo::exists(thumb));
+    const QImage image(thumb);
+    QCOMPARE(image.width(), 320);
+    QCOMPARE(image.height(), 160);
+    const QDateTime before = QFileInfo(thumb).lastModified();
+    QCOMPARE(cache.get(item, trustedRatioFor(item)), thumb);
+    QCOMPARE(QFileInfo(thumb).lastModified(), before);
+}
+
+void TestThumbnails::fallsBackToMagickForUnsupportedImage()
+{
+    const QString magick = QStandardPaths::findExecutable(QStringLiteral("magick"));
+    const QString convert = QStandardPaths::findExecutable(QStringLiteral("convert"));
+    if (magick.isEmpty() && convert.isEmpty())
+        QSKIP("ImageMagick is not installed");
+    QTemporaryDir temp;
+    // MIFF is ImageMagick's own format, so Qt cannot read it directly.
+    const QString source = QDir(temp.path()).filePath(QStringLiteral("solid.miff"));
+    QProcess make;
+    make.start(magick.isEmpty() ? convert : magick,
+               {QStringLiteral("-size"), QStringLiteral("400x200"),
+                QStringLiteral("xc:#3366cc"), source});
+    QVERIFY(make.waitForStarted(5000));
+    QVERIFY(make.waitForFinished(20000));
+    QVERIFY2(make.exitCode() == 0 && make.exitStatus() == QProcess::NormalExit,
+             make.readAllStandardError().constData());
+    if (QImageReader(source).canRead())
+        QSKIP("Qt already decodes MIFF; the ImageMagick fallback is not used");
+    ThumbnailCache cache(QDir(temp.path()).filePath(QStringLiteral("thumbs")));
+    const QString thumb = cache.get(itemFor(source));
+    QVERIFY2(!thumb.isEmpty(), "ImageMagick fallback returned no thumbnail");
+    const QImage image(thumb);
+    QVERIFY(!image.isNull());
+    QCOMPARE(image.width(), 320);
+    QCOMPARE(image.height(), 160);
+    const QColor center = image.pixelColor(image.width() / 2, image.height() / 2);
+    QVERIFY2(center.blue() > 120, qPrintable(center.name()));
 }
 
 QTEST_MAIN(TestThumbnails)

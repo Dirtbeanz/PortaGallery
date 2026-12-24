@@ -35,7 +35,7 @@ class JustifiedLayoutTest {
         }
         for (width in listOf(400f, 1000f)) {
             var previousHeight = 0f
-            for (zoom in 0..3) {
+            for (zoom in ZoomLevels.MIN..ZoomLevels.MAX) {
                 val height = ZoomLevels.rowHeightDp(zoom, width)
                 assertTrue(height > previousHeight)
                 previousHeight = height

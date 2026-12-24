@@ -1,5 +1,7 @@
 #pragma once
 
+#include "gps.h"
+
 #include <QByteArray>
 #include <QString>
 #include <optional>
@@ -17,6 +19,14 @@ struct EmbeddedThumbnail {
     int orientation = 1;
 };
 
+struct ImageMetadata {
+    std::optional<qint64> dateTakenMs;
+    Dimensions dimensions;
+    std::optional<GeoPoint> gps;
+    /** True when the GPS block may exist past the header read. */
+    bool gpsTruncated = false;
+};
+
 /** EXIF date, orientation, dimensions, and embedded thumbnail readers. */
 namespace Exif {
 
@@ -28,6 +38,11 @@ bool isHeic(const QByteArray &bytes);
 /** JPEG EXIF or HEIC/HEIF capture date in Unix milliseconds, or nullopt.
  *  Order: Original, Digitized, DateTime. */
 std::optional<qint64> readDateTaken(const QString &path);
+/** Capture date and display dimensions with one open and one header read. */
+ImageMetadata readMetadata(const QString &path);
+/** GPS point from JPEG EXIF, or nullopt when missing or invalid. */
+std::optional<GeoPoint> parseJpegGps(const QByteArray &header);
+std::optional<GeoPoint> readGps(const QString &path);
 /** Capture date from a HEIC/HEIF container's Exif item, or nullopt. */
 std::optional<qint64> readHeicDate(const QString &path);
 std::optional<qint64> parseJpegDate(const QByteArray &header);

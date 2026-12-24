@@ -22,6 +22,11 @@ QString databaseFile()
     return QDir(dataDir()).filePath(QString::fromLatin1(DatabaseFile));
 }
 
+QString nativeCacheFile()
+{
+    return QDir(dataDir()).filePath(QString::fromLatin1(NativeCacheFile));
+}
+
 QString thumbnailsDir()
 {
     return QDir(dataDir()).filePath(QString::fromLatin1(ThumbnailsDir));

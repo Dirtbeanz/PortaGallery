@@ -120,17 +120,13 @@ object VisibleItemsPlanner {
         if (layout.entries.isEmpty()) return IntRange.EMPTY
         val top = scrollOffsetDp - cacheExtentDp
         val bottom = scrollOffsetDp + viewportHeightDp + cacheExtentDp
-        var first = -1
-        var last = -1
-        for (i in layout.entries.indices) {
-            val entry = layout.entries[i]
-            val end = entry.startDp + entry.heightDp
-            if (end >= top && entry.startDp <= bottom) {
-                if (first < 0) first = i
-                last = i
-            }
-        }
-        return if (first < 0) IntRange.EMPTY else first..last
+        if (bottom < layout.entries.first().startDp) return IntRange.EMPTY
+        var first = layout.entries.lastIndexAtOrBefore(top)
+        if (layout.entries[first].startDp + layout.entries[first].heightDp < top) first++
+        if (first >= layout.entries.size) return IntRange.EMPTY
+        val last = layout.entries.lastIndexAtOrBefore(bottom)
+        if (last < first) return IntRange.EMPTY
+        return first..last
     }
 
     fun photosForEntries(

@@ -18,6 +18,8 @@ data class VirtualAlbum(val id: Long, val name: String, val count: Int)
 
 data class TrashEntry(val trashedPath: String, val originalPath: String, val deletedAtMs: Long)
 
+data class CachedPhotoEntry(val photo: PhotoItem, val valid: Boolean)
+
 /**
  * SQLite layer for photo_gallery.db (schema version 9).
  * Opens the Flutter database in place and applies the Flutter migrations.
@@ -213,8 +215,15 @@ class GalleryDatabase(private val dbFile: File) {
     }
 
     /** Returns null when the cache is empty, as in the Flutter app. */
-    fun loadPhotoCache(): List<PhotoItem>? {
-        val out = mutableListOf<PhotoItem>()
+    fun loadPhotoCache(): List<PhotoItem>? = loadPhotoCacheEntries()?.map { it.photo }
+
+    /**
+     * Cache rows plus whether both metadata versions are current. Unchanged
+     * rows with [CachedPhotoEntry.valid] true can be reused without reading
+     * the file again.
+     */
+    fun loadPhotoCacheEntries(): List<CachedPhotoEntry>? {
+        val out = mutableListOf<CachedPhotoEntry>()
         db().query(
             "photo_cache",
             arrayOf(
@@ -226,7 +235,8 @@ class GalleryDatabase(private val dbFile: File) {
             while (c.moveToNext()) {
                 val ratioVersion = if (c.isNull(7)) 0 else c.getInt(7)
                 val ratioRaw = if (c.isNull(6)) 0.0 else c.getDouble(6)
-                val ratio = if (ratioVersion >= CACHE_VERSION && ratioRaw > 0) ratioRaw else 1.0
+                val ratioValid = ratioVersion >= CACHE_VERSION && ratioRaw > 0
+                val ratio = if (ratioValid) ratioRaw else 1.0
                 val dateVersion = if (c.isNull(9)) 0 else c.getInt(9)
                 val dateRaw = if (c.isNull(8)) null else c.getLong(8)
                 val dateTaken = if (dateVersion >= CACHE_VERSION && dateRaw != null && dateRaw > 0) {
@@ -235,15 +245,18 @@ class GalleryDatabase(private val dbFile: File) {
                     null
                 }
                 out.add(
-                    PhotoItem(
-                        path = c.getString(0),
-                        name = c.getString(1),
-                        album = c.getString(2),
-                        sizeBytes = c.getLong(3),
-                        modifiedAtMs = c.getLong(4),
-                        isVideo = c.getInt(5) == 1,
-                        dateTakenMs = dateTaken,
-                        aspectRatio = ratio,
+                    CachedPhotoEntry(
+                        PhotoItem(
+                            path = c.getString(0),
+                            name = c.getString(1),
+                            album = c.getString(2),
+                            sizeBytes = c.getLong(3),
+                            modifiedAtMs = c.getLong(4),
+                            isVideo = c.getInt(5) == 1,
+                            dateTakenMs = dateTaken,
+                            aspectRatio = ratio,
+                        ),
+                        valid = ratioValid && dateVersion >= CACHE_VERSION,
                     ),
                 )
             }

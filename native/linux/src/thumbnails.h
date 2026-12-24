@@ -12,6 +12,12 @@ QString key(const QString &path, qint64 sizeBytes, qint64 modifiedAtMs);
 QString targetPath(const QString &dir, const PhotoItem &item);
 }
 
+/**
+ * Trusted aspect ratio for the cached-thumbnail check. Unknown ratios and
+ * video frames return -1.0 so the check falls back to the original file.
+ */
+double trustedRatioFor(const PhotoItem &item);
+
 /** Thumbnail cache folder. Rules: spec section 3.4. */
 class ThumbnailCache {
 public:

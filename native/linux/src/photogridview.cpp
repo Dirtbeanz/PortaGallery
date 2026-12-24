@@ -2,6 +2,7 @@
 
 #include "theme.h"
 
+#include <QCache>
 #include <QColor>
 #include <QEvent>
 #include <QFont>
@@ -9,36 +10,64 @@
 #include <QHelpEvent>
 #include <QKeyEvent>
 #include <QKeySequence>
+#include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QSet>
+#include <QSignalBlocker>
+#include <QTimer>
 #include <QToolTip>
 #include <algorithm>
 #include <cmath>
 #include <functional>
 #include <utility>
 
+namespace {
+
+/** Memory cache key: exact file identity, independent of the 32-bit disk hash. */
+QString thumbMemoryKey(const PhotoItem &item)
+{
+    return item.path + QLatin1Char('|') + QString::number(item.sizeBytes) + QLatin1Char('|') +
+           QString::number(item.modifiedAtMs);
+}
+
+/** Cache key with the zoom-based pixel bucket, so small tiles use small pixmaps. */
+QString thumbCacheKey(const PhotoItem &item, int bucket)
+{
+    return thumbMemoryKey(item) + QLatin1Char('|') + QString::number(bucket);
+}
+
+} // namespace
+
 class GridCanvas : public QWidget {
 public:
     GridCanvas(std::function<void()> onSelectionChanged,
-               std::function<void(int)> onPhotoActivated, QWidget *parent)
+               std::function<void(int)> onPhotoActivated,
+               std::function<void()> onTrashRequested, QWidget *parent)
         : QWidget(parent),
           m_onSelectionChanged(std::move(onSelectionChanged)),
-          m_onPhotoActivated(std::move(onPhotoActivated))
+          m_onPhotoActivated(std::move(onPhotoActivated)),
+          m_onTrashRequested(std::move(onTrashRequested))
     {
         setFocusPolicy(Qt::StrongFocus);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
         setMinimumHeight(0);
+        // 32768 units x 4 KB = 128 MB of decoded thumbnails.
+        m_thumbCache.setMaxCost(32768);
     }
 
     void setContent(const QVector<DateSection> &sections,
-                    const QMap<QString, int> &rotationOverrides)
+                    const QMap<QString, int> &rotationOverrides, int zoomLevel)
     {
+        if (zoomLevel >= 0)
+            m_zoomLevel = ZoomLevels::clamp(zoomLevel);
         m_sections = sections;
-        m_rotations = rotationOverrides;
+        m_rotations.clear();
+        for (auto it = rotationOverrides.cbegin(); it != rotationOverrides.cend(); ++it)
+            m_rotations.insert(it.key(), it.value());
         m_photos.clear();
         m_indexByPath.clear();
         for (const DateSection &section : m_sections) {
@@ -47,12 +76,14 @@ public:
                 m_photos.push_back(photo);
             }
         }
-        m_thumbnails.clear();
         m_selected.clear();
         m_anchorIndex = -1;
+        m_activeSection = -1;
         rebuildLayout();
         m_onSelectionChanged();
     }
+
+    int zoomLevel() const { return m_zoomLevel; }
 
     void setZoomLevel(int level)
     {
@@ -63,10 +94,80 @@ public:
         rebuildLayout();
     }
 
-    void setThumbnail(const QString &path, const QPixmap &pixmap)
+    void setThumbnail(const PhotoItem &item, const QPixmap &pixmap)
     {
-        m_thumbnails.insert(path, pixmap);
+        if (pixmap.isNull())
+            return;
+        m_failedThumbs.remove(thumbMemoryKey(item));
+        const int bucket = cacheBucket();
+        QPixmap stored = pixmap;
+        if (bucket > 0 && (stored.width() > bucket || stored.height() > bucket)) {
+            stored = stored.scaled(bucket, bucket, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        }
+        const int cost = std::max(1, (stored.width() * stored.height() * 4) / 4096);
+        m_thumbCache.insert(thumbCacheKey(item, bucket), new QPixmap(stored), cost);
+        if (m_indexByPath.contains(item.path))
+            update();
+    }
+
+    bool needsThumbnail(const PhotoItem &item) const
+    {
+        const QString key = thumbCacheKey(item, cacheBucket());
+        return !m_thumbCache.contains(key) &&
+               !m_failedThumbs.contains(thumbMemoryKey(item));
+    }
+
+    void markThumbnailFailed(const PhotoItem &item)
+    {
+        m_failedThumbs.insert(thumbMemoryKey(item));
+    }
+
+    void clearThumbnailState()
+    {
+        m_thumbCache.clear();
+        m_failedThumbs.clear();
         update();
+    }
+
+    void setActiveSection(int section)
+    {
+        if (m_activeSection == section)
+            return;
+        m_activeSection = section;
+        update();
+    }
+
+    quint64 layoutVersion() const { return m_layoutVersion; }
+
+    std::optional<ZoomAnchor> captureAnchor(double scrollOffset) const
+    {
+        return GridAnchor::capture(m_layout, m_sections, scrollOffset);
+    }
+
+    std::optional<double> restoreOffset(const ZoomAnchor &anchor) const
+    {
+        return GridAnchor::restoreOffset(m_layout, m_sections, anchor);
+    }
+
+    VisibleItemsPlanner::EntryRange visibleRange(double scrollOffset, double viewportHeight,
+                                                 double margin) const
+    {
+        return VisibleItemsPlanner::visibleEntryRange(m_layout, scrollOffset, viewportHeight, margin);
+    }
+
+    QVector<PhotoItem> photosForRange(const VisibleItemsPlanner::EntryRange &range) const
+    {
+        return VisibleItemsPlanner::photosForEntries(m_layout, range.first, range.last);
+    }
+
+    int activeSection(double scrollOffset, double viewportHeight) const
+    {
+        return DateIndicator::activeSectionIndex(m_layout, scrollOffset, viewportHeight);
+    }
+
+    QString activeLabel(double scrollOffset, double viewportHeight) const
+    {
+        return DateIndicator::activeLabel(m_layout, m_sections, scrollOffset, viewportHeight);
     }
 
     QStringList selectedPaths() const
@@ -79,18 +180,47 @@ public:
         return paths;
     }
 
+    int selectedCount() const { return m_selected.size(); }
+
+    void selectAll()
+    {
+        m_selected.clear();
+        for (int i = 0; i < m_photos.size(); i++)
+            m_selected.insert(i);
+        m_anchorIndex = m_photos.isEmpty() ? -1 : 0;
+        m_onSelectionChanged();
+        update();
+    }
+
+    void clearSelection()
+    {
+        if (m_selected.isEmpty() && m_anchorIndex < 0)
+            return;
+        m_selected.clear();
+        m_anchorIndex = -1;
+        m_onSelectionChanged();
+        update();
+    }
+
 protected:
     void paintEvent(QPaintEvent *event) override
     {
         QPainter painter(this);
-        painter.fillRect(event->rect(), Theme::colors().window);
+        const Theme::Colors &colors = Theme::colors();
+        painter.fillRect(event->rect(), colors.window);
         painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
         const QRectF clip(event->rect());
-        for (const TimelineEntry &entry : m_layout.entries) {
-            if (entry.start + entry.height < clip.top())
-                continue;
+        if (m_layout.entries.isEmpty())
+            return;
+        int index = Timeline::lastIndexAtOrBefore(m_layout, clip.top());
+        if (index < 0)
+            return;
+        for (; index < m_layout.entries.size(); ++index) {
+            const TimelineEntry &entry = m_layout.entries[index];
             if (entry.start > clip.bottom())
                 break;
+            if (entry.start + entry.height < clip.top())
+                continue;
             if (entry.isHeader()) {
                 if (entry.sectionIndex < 0 || entry.sectionIndex >= m_sections.size())
                     continue;
@@ -98,7 +228,7 @@ protected:
                 font.setPointSizeF(std::max(9.0, font.pointSizeF() * 0.95));
                 font.setWeight(QFont::DemiBold);
                 painter.setFont(font);
-                painter.setPen(Theme::colors().text);
+                painter.setPen(entry.sectionIndex == m_activeSection ? colors.accent : colors.text);
                 const double inset = JustifiedLayout::HPadding + 10.0;
                 const QRectF labelRect(inset, entry.start, std::max(0.0, m_layout.width - 2.0 * inset),
                                        entry.height);
@@ -185,19 +315,13 @@ protected:
     void keyPressEvent(QKeyEvent *event) override
     {
         if (event->matches(QKeySequence::SelectAll)) {
-            m_selected.clear();
-            for (int i = 0; i < m_photos.size(); i++)
-                m_selected.insert(i);
-            m_anchorIndex = m_photos.isEmpty() ? -1 : 0;
-            m_onSelectionChanged();
-            update();
+            selectAll();
             return;
         }
-        if (event->key() == Qt::Key_Escape && !m_selected.isEmpty()) {
-            m_selected.clear();
-            m_anchorIndex = -1;
-            m_onSelectionChanged();
-            update();
+        // Escape bubbles to MainWindow so search closes before selection clears.
+        if (event->key() == Qt::Key_Delete && !m_selected.isEmpty()) {
+            if (m_onTrashRequested)
+                m_onTrashRequested();
             return;
         }
         QWidget::keyPressEvent(event);
@@ -232,6 +356,7 @@ private:
             m_sections, width, rowHeight, [this](const PhotoItem &photo) {
                 return displayAspectRatio(photo.aspectRatio, m_rotations.value(photo.path, 0));
             });
+        ++m_layoutVersion;
         const int contentHeight = static_cast<int>(std::ceil(m_layout.totalHeight));
         if (minimumHeight() != contentHeight)
             setMinimumHeight(contentHeight);
@@ -240,26 +365,29 @@ private:
 
     int indexAt(const QPointF &pos) const
     {
-        for (const TimelineEntry &entry : m_layout.entries) {
-            if (pos.y() < entry.start || pos.y() >= entry.start + entry.height)
-                continue;
-            if (entry.isHeader())
-                return -1;
-            if (entry.sectionIndex < 0 || entry.sectionIndex >= m_layout.rowsBySection.size())
-                return -1;
-            const QVector<GridRow> &rows = m_layout.rowsBySection[entry.sectionIndex];
-            if (entry.rowIndex < 0 || entry.rowIndex >= rows.size())
-                return -1;
-            const GridRow &row = rows[entry.rowIndex];
-            if (pos.y() >= entry.start + row.height)
-                return -1;
-            double x = JustifiedLayout::HPadding;
-            for (const GridItem &item : row.items) {
-                if (pos.x() >= x && pos.x() < x + item.width)
-                    return m_indexByPath.value(item.photo.path, -1);
-                x += item.width + JustifiedLayout::Spacing;
-            }
+        if (m_layout.entries.isEmpty())
             return -1;
+        const int entryIndex = Timeline::lastIndexAtOrBefore(m_layout, pos.y());
+        if (entryIndex < 0 || entryIndex >= m_layout.entries.size())
+            return -1;
+        const TimelineEntry &entry = m_layout.entries[entryIndex];
+        if (pos.y() < entry.start || pos.y() >= entry.start + entry.height)
+            return -1;
+        if (entry.isHeader())
+            return -1;
+        if (entry.sectionIndex < 0 || entry.sectionIndex >= m_layout.rowsBySection.size())
+            return -1;
+        const QVector<GridRow> &rows = m_layout.rowsBySection[entry.sectionIndex];
+        if (entry.rowIndex < 0 || entry.rowIndex >= rows.size())
+            return -1;
+        const GridRow &row = rows[entry.rowIndex];
+        if (pos.y() >= entry.start + row.height)
+            return -1;
+        double x = JustifiedLayout::HPadding;
+        for (const GridItem &item : row.items) {
+            if (pos.x() >= x && pos.x() < x + item.width)
+                return m_indexByPath.value(item.photo.path, -1);
+            x += item.width + JustifiedLayout::Spacing;
         }
         return -1;
     }
@@ -276,22 +404,21 @@ private:
         painter.save();
         painter.setClipPath(clipPath);
         painter.fillRect(rect, c.surfaceAlt);
-        const auto it = m_thumbnails.constFind(photo.path);
-        if (it != m_thumbnails.constEnd() && !it->isNull()) {
-            const QPixmap &pixmap = *it;
+        const QPixmap *pixmap = m_thumbCache.object(thumbCacheKey(photo, cacheBucket()));
+        if (pixmap && !pixmap->isNull()) {
             const int turns = ((m_rotations.value(photo.path, 0) % 4) + 4) % 4;
             const double rectWidth = turns % 2 == 0 ? rect.width() : rect.height();
             const double rectHeight = turns % 2 == 0 ? rect.height() : rect.width();
             const double scale =
-                std::max(rectWidth / pixmap.width(), rectHeight / pixmap.height());
-            const double targetWidth = pixmap.width() * scale;
-            const double targetHeight = pixmap.height() * scale;
+                std::max(rectWidth / pixmap->width(), rectHeight / pixmap->height());
+            const double targetWidth = pixmap->width() * scale;
+            const double targetHeight = pixmap->height() * scale;
             painter.translate(rect.center());
             if (turns != 0)
                 painter.rotate(turns * 90.0);
             painter.drawPixmap(QRectF(-targetWidth / 2.0, -targetHeight / 2.0, targetWidth,
                                       targetHeight),
-                               pixmap, QRectF(pixmap.rect()));
+                               *pixmap, QRectF(pixmap->rect()));
         }
         if (photo.isVideo) {
             const QRectF badge(rect.left() + 7.0, rect.bottom() - 23.0, 26.0, 16.0);
@@ -317,17 +444,30 @@ private:
         }
     }
 
+    /** Small tiles keep pixmaps at about 2x row height, so the 128 MB cache
+     *  holds every tile on screen at the widest zoom level. */
+    int cacheBucket() const
+    {
+        if (m_layout.rowHeight <= 0.0)
+            return 0;
+        return std::clamp(int(std::ceil(m_layout.rowHeight * 2.0)), 1, 320);
+    }
+
     std::function<void()> m_onSelectionChanged;
     std::function<void(int)> m_onPhotoActivated;
+    std::function<void()> m_onTrashRequested;
     QVector<PhotoItem> m_photos;
     QHash<QString, int> m_indexByPath;
     QVector<DateSection> m_sections;
-    QMap<QString, int> m_rotations;
-    QHash<QString, QPixmap> m_thumbnails;
+    QHash<QString, int> m_rotations;
+    QCache<QString, QPixmap> m_thumbCache;
+    QSet<QString> m_failedThumbs;
     GridLayout m_layout;
     int m_zoomLevel = ZoomLevels::Default;
     QSet<int> m_selected;
     int m_anchorIndex = -1;
+    int m_activeSection = -1;
+    quint64 m_layoutVersion = 0;
 };
 
 PhotoGridWidget::PhotoGridWidget(QWidget *parent) : QScrollArea(parent)
@@ -336,44 +476,295 @@ PhotoGridWidget::PhotoGridWidget(QWidget *parent) : QScrollArea(parent)
     setWidgetResizable(true);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_canvas = new GridCanvas([this] { emit selectionChanged(); },
-                              [this](int index) { emit photoActivated(index); }, this);
+                              [this](int index) { emit photoActivated(index); },
+                              [this] { emit trashRequested(); }, this);
     setWidget(m_canvas);
+
+    m_indicator = new QLabel(viewport());
+    m_indicator->setObjectName(QStringLiteral("dateIndicator"));
+    m_indicator->setAttribute(Qt::WA_TransparentForMouseEvents);
+    m_indicator->setAlignment(Qt::AlignCenter);
+    m_indicator->setContentsMargins(14, 7, 14, 7);
+    m_indicator->hide();
+    updateIndicatorStyle();
+
+    m_indicatorTimer = new QTimer(this);
+    m_indicatorTimer->setSingleShot(true);
+    m_indicatorTimer->setInterval(900);
+    connect(m_indicatorTimer, &QTimer::timeout, this, &PhotoGridWidget::hideIndicator);
+
+    m_visibleTimer = new QTimer(this);
+    m_visibleTimer->setSingleShot(true);
+    m_visibleTimer->setInterval(30);
+    connect(m_visibleTimer, &QTimer::timeout, this, &PhotoGridWidget::updateVisiblePhotos);
+
+    connect(verticalScrollBar(), &QScrollBar::valueChanged, this, &PhotoGridWidget::onScroll);
+    viewport()->installEventFilter(this);
+}
+
+PhotoGridWidget::~PhotoGridWidget() = default;
+
+bool PhotoGridWidget::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == viewport() && event->type() == QEvent::Resize) {
+        positionIndicator();
+        scheduleVisibleUpdate();
+    }
+    return QScrollArea::eventFilter(watched, event);
 }
 
 void PhotoGridWidget::setContent(const QVector<DateSection> &sections,
-                                 const QMap<QString, int> &rotationOverrides)
+                                 const QMap<QString, int> &rotationOverrides,
+                                 const std::optional<ZoomAnchor> &anchor, int zoomLevel)
 {
-    m_canvas->setContent(sections, rotationOverrides);
-    verticalScrollBar()->setValue(0);
+    hideIndicator();
+    m_indicatorTimer->stop();
+    m_visibleTimer->stop();
+    const quint64 token = ++m_scrollToken;
+    m_suppressScroll = true;
+    {
+        const QSignalBlocker blocker(verticalScrollBar());
+        verticalScrollBar()->setValue(0);
+    }
+    m_canvas->setContent(sections, rotationOverrides, zoomLevel);
+    m_layoutVersionSeen = 0;
+    m_lastFirstEntry = -2;
+    m_lastLastEntry = -2;
+    if (anchor) {
+        restoreAnchor(*anchor, token);
+    } else {
+        m_suppressScroll = false;
+        updateVisiblePhotos();
+    }
 }
 
 void PhotoGridWidget::clear()
 {
-    setContent({}, {});
+    setContent({}, {}, std::nullopt, -1);
+}
+
+int PhotoGridWidget::zoomLevel() const
+{
+    return m_canvas ? m_canvas->zoomLevel() : ZoomLevels::Default;
 }
 
 void PhotoGridWidget::setZoomLevel(int level)
 {
-    m_canvas->setZoomLevel(level);
+    if (!m_canvas)
+        return;
+    const int clamped = ZoomLevels::clamp(level);
+    if (m_canvas->zoomLevel() == clamped)
+        return;
+    hideIndicator();
+    m_indicatorTimer->stop();
+    m_visibleTimer->stop();
+    const auto anchor = captureAnchor();
+    const quint64 token = ++m_scrollToken;
+    m_suppressScroll = true;
+    m_canvas->setZoomLevel(clamped);
+    m_layoutVersionSeen = 0;
+    m_lastFirstEntry = -2;
+    m_lastLastEntry = -2;
+    if (anchor) {
+        restoreAnchor(*anchor, token);
+    } else {
+        m_suppressScroll = false;
+        updateVisiblePhotos();
+    }
 }
 
-void PhotoGridWidget::setThumbnail(const QString &path, const QPixmap &pixmap)
+std::optional<ZoomAnchor> PhotoGridWidget::captureAnchor() const
 {
-    m_canvas->setThumbnail(path, pixmap);
+    return m_canvas ? m_canvas->captureAnchor(verticalScrollBar()->value()) : std::nullopt;
+}
+
+void PhotoGridWidget::setThumbnail(const PhotoItem &item, const QPixmap &pixmap)
+{
+    if (m_canvas)
+        m_canvas->setThumbnail(item, pixmap);
+}
+
+bool PhotoGridWidget::needsThumbnail(const PhotoItem &item) const
+{
+    return m_canvas && m_canvas->needsThumbnail(item);
+}
+
+void PhotoGridWidget::markThumbnailFailed(const PhotoItem &item)
+{
+    if (m_canvas)
+        m_canvas->markThumbnailFailed(item);
+}
+
+void PhotoGridWidget::clearThumbnailState()
+{
+    if (m_canvas)
+        m_canvas->clearThumbnailState();
+}
+
+void PhotoGridWidget::onScroll(int value)
+{
+    if (m_suppressScroll)
+        return;
+    updateIndicator(value);
+    scheduleVisibleUpdate();
+}
+
+void PhotoGridWidget::updateIndicator(int scrollValue)
+{
+    const int section = m_canvas->activeSection(scrollValue, viewportHeight());
+    const QString label = m_canvas->activeLabel(scrollValue, viewportHeight());
+    if (section < 0 || label.isEmpty()) {
+        hideIndicator();
+        return;
+    }
+    m_activeSection = section;
+    m_canvas->setActiveSection(section);
+    if (m_indicator->text() != label)
+        m_indicator->setText(label);
+    m_indicator->adjustSize();
+    positionIndicator();
+    m_indicator->show();
+    m_indicator->raise();
+    m_indicatorTimer->start(900);
+}
+
+void PhotoGridWidget::hideIndicator()
+{
+    if (m_indicator)
+        m_indicator->hide();
+    if (m_activeSection != -1) {
+        m_activeSection = -1;
+        if (m_canvas)
+            m_canvas->setActiveSection(-1);
+    }
+}
+
+void PhotoGridWidget::updateIndicatorStyle()
+{
+    if (!m_indicator)
+        return;
+    const Theme::Colors &c = Theme::colors();
+    m_indicator->setStyleSheet(
+        QStringLiteral("QLabel#dateIndicator { background-color: %1; color: %2; border-radius: 14px; "
+                       "font-weight: 600; font-size: 13px; }")
+            .arg(c.accent.name(), c.accentText.name()));
+}
+
+void PhotoGridWidget::positionIndicator()
+{
+    if (!m_indicator || !viewport())
+        return;
+    m_indicator->adjustSize();
+    const int x = (viewport()->width() - m_indicator->width()) / 2;
+    m_indicator->move(std::max(0, x), 8);
+}
+
+int PhotoGridWidget::viewportHeight() const
+{
+    return viewport() ? viewport()->height() : height();
+}
+
+void PhotoGridWidget::scheduleVisibleUpdate()
+{
+    if (m_visibleTimer && !m_suppressScroll)
+        m_visibleTimer->start();
+}
+
+void PhotoGridWidget::updateVisiblePhotos()
+{
+    if (!m_canvas || m_suppressScroll)
+        return;
+    const double offset = verticalScrollBar()->value();
+    const VisibleItemsPlanner::EntryRange range =
+        m_canvas->visibleRange(offset, viewportHeight(), 180.0);
+    if (!range.isValid()) {
+        m_layoutVersionSeen = m_canvas->layoutVersion();
+        m_lastFirstEntry = -2;
+        m_lastLastEntry = -2;
+        return;
+    }
+    const quint64 version = m_canvas->layoutVersion();
+    if (version == m_layoutVersionSeen && range.first == m_lastFirstEntry &&
+        range.last == m_lastLastEntry) {
+        return;
+    }
+    m_layoutVersionSeen = version;
+    m_lastFirstEntry = range.first;
+    m_lastLastEntry = range.last;
+    emit visiblePhotosChanged(m_canvas->photosForRange(range));
+}
+
+void PhotoGridWidget::restoreAnchor(const ZoomAnchor &anchor, quint64 token)
+{
+    const auto offset = m_canvas->restoreOffset(anchor);
+    if (!offset) {
+        if (token == m_scrollToken) {
+            m_suppressScroll = false;
+            updateVisiblePhotos();
+        }
+        return;
+    }
+    restoreOffsetWithRetry(*offset, 5, token);
+}
+
+void PhotoGridWidget::restoreOffsetWithRetry(double target, int attempts, quint64 token)
+{
+    if (token != m_scrollToken)
+        return;
+    QTimer::singleShot(0, this, [this, target, attempts, token] {
+        if (token != m_scrollToken)
+            return;
+        QScrollBar *bar = verticalScrollBar();
+        const int maxValue = std::max(0, bar->maximum());
+        const int value = std::clamp(qRound(target), 0, maxValue);
+        {
+            QSignalBlocker blocker(bar);
+            bar->setValue(value);
+        }
+        if (target > maxValue + 1 && attempts > 0) {
+            restoreOffsetWithRetry(target, attempts - 1, token);
+            return;
+        }
+        m_suppressScroll = false;
+        m_layoutVersionSeen = 0;
+        m_lastFirstEntry = -2;
+        m_lastLastEntry = -2;
+        updateVisiblePhotos();
+    });
 }
 
 void PhotoGridWidget::refreshTheme()
 {
+    updateIndicatorStyle();
+    positionIndicator();
     if (m_canvas)
         m_canvas->update();
 }
 
 QStringList PhotoGridWidget::selectedPaths() const
 {
-    return m_canvas->selectedPaths();
+    return m_canvas ? m_canvas->selectedPaths() : QStringList();
+}
+
+int PhotoGridWidget::selectedCount() const
+{
+    return m_canvas ? m_canvas->selectedCount() : 0;
+}
+
+void PhotoGridWidget::selectAll()
+{
+    if (m_canvas)
+        m_canvas->selectAll();
+}
+
+void PhotoGridWidget::clearSelection()
+{
+    if (m_canvas)
+        m_canvas->clearSelection();
 }
 
 void PhotoGridWidget::focusGrid()
 {
-    m_canvas->setFocus(Qt::OtherFocusReason);
+    if (m_canvas)
+        m_canvas->setFocus(Qt::OtherFocusReason);
 }

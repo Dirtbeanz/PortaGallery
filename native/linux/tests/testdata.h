@@ -438,6 +438,43 @@ inline QByteArray rawTiffWithDimensions(const RawTiffSpec &s)
     return t;
 }
 
+/** Little-endian TIFF with a GPS IFD: Paris (N/E) or negated (S/W). */
+inline QByteArray gpsTiff(bool southWest = false)
+{
+    const quint32 latOff = 80;
+    const quint32 lonOff = 104;
+    QByteArray t;
+    t.append("II");
+    put16(t, 42);
+    put32(t, 8);
+    const auto entry = [&](int tag, int type, quint32 count, quint32 value) {
+        put16(t, tag);
+        put16(t, type);
+        put32(t, count);
+        put32(t, value);
+    };
+    put16(t, 1);
+    entry(0x8825, 4, 1, 26);
+    put32(t, 0);
+    put16(t, 4);
+    entry(0x0001, 2, 2, southWest ? 0x53 : 0x4E);
+    entry(0x0002, 5, 3, latOff);
+    entry(0x0003, 2, 2, southWest ? 0x57 : 0x45);
+    entry(0x0004, 5, 3, lonOff);
+    put32(t, 0);
+    const auto rational = [&](quint32 n, quint32 d) {
+        put32(t, n);
+        put32(t, d);
+    };
+    rational(48, 1);
+    rational(51, 1);
+    rational(24, 1);
+    rational(2, 1);
+    rational(21, 1);
+    rational(8, 1);
+    return t;
+}
+
 /** Minimal MP4 with an mvhd creation time (seconds since 1904 UTC). */
 inline QByteArray mp4WithMvhd(quint64 creationSeconds, int version = 0, int headPad = 0)
 {

@@ -28,11 +28,17 @@ class DateGrouperTest {
     @Test
     fun dateKeysChangeWithZoomLevel() {
         val ms = millis(2024, 3, 4)
+        assertEquals(0, DateGrouper.groupLevel(0))
+        assertEquals(0, DateGrouper.groupLevel(1))
+        assertEquals(1, DateGrouper.groupLevel(2))
+        assertEquals(2, DateGrouper.groupLevel(3))
+        assertEquals(2, DateGrouper.groupLevel(4))
         assertEquals("2024", DateGrouper.dateKey(ms, 0))
         assertEquals("2024", DateGrouper.dateKey(ms, -1))
-        assertEquals("2024-03", DateGrouper.dateKey(ms, 1))
-        assertEquals("2024-03-04", DateGrouper.dateKey(ms, 2))
+        assertEquals("2024", DateGrouper.dateKey(ms, 1))
+        assertEquals("2024-03", DateGrouper.dateKey(ms, 2))
         assertEquals("2024-03-04", DateGrouper.dateKey(ms, 3))
+        assertEquals("2024-03-04", DateGrouper.dateKey(ms, 4))
     }
 
     @Test
@@ -44,22 +50,24 @@ class DateGrouperTest {
         )
         val mode = SortMode(SortField.DATE_TAKEN, SortOrder.DESCENDING)
 
-        val byYear = DateGrouper.buildSections(photos, mode, 0)
-        assertEquals(listOf("2024", "2023"), byYear.map { it.header })
-        assertEquals(listOf("a.jpg", "b.jpg"), byYear[0].photos.map { it.name })
-        assertEquals(listOf("c.jpg"), byYear[1].photos.map { it.name })
+        for (zoom in listOf(0, 1)) {
+            val byYear = DateGrouper.buildSections(photos, mode, zoom)
+            assertEquals(listOf("2024", "2023"), byYear.map { it.header })
+            assertEquals(listOf("a.jpg", "b.jpg"), byYear[0].photos.map { it.name })
+            assertEquals(listOf("c.jpg"), byYear[1].photos.map { it.name })
+        }
 
-        val byMonth = DateGrouper.buildSections(photos, mode, 1)
+        val byMonth = DateGrouper.buildSections(photos, mode, 2)
         assertEquals(listOf("March 2024", "December 2023"), byMonth.map { it.header })
         assertEquals(listOf("a.jpg", "b.jpg"), byMonth[0].photos.map { it.name })
 
-        val byDay = DateGrouper.buildSections(photos, mode, 2)
+        val byDay = DateGrouper.buildSections(photos, mode, 3)
         assertEquals(
             listOf("Tuesday, March 5, 2024", "Monday, March 4, 2024", "Sunday, December 31, 2023"),
             byDay.map { it.header },
         )
         assertEquals(listOf("a.jpg"), byDay[1].photos.map { it.name })
-        assertEquals(byDay, DateGrouper.buildSections(photos, mode, 3))
+        assertEquals(byDay, DateGrouper.buildSections(photos, mode, 4))
     }
 
     @Test
@@ -101,7 +109,7 @@ class DateGrouperTest {
 
     @Test
     fun emptyListMakesNoSections() {
-        assertTrue(DateGrouper.buildSections(emptyList(), SortMode(), 1).isEmpty())
+        assertTrue(DateGrouper.buildSections(emptyList(), SortMode(), 2).isEmpty())
     }
 
     @Test

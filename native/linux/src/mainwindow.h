@@ -5,6 +5,7 @@
 #include "diagnostics.h"
 #include "gridlayout.h"
 #include "mapview.h"
+#include "nativecache.h"
 #include "scanner.h"
 
 #include <QMainWindow>
@@ -82,6 +83,8 @@ private slots:
     void copyLogToDownloads();
     void scanMap();
     void onMapPhotoActivated(const QString &path);
+    void onVisiblePhotosChanged(const QVector<PhotoItem> &photos);
+    void onMapVisiblePhotosChanged(const QVector<PhotoItem> &photos);
 
 private:
     void showGrid(const QVector<DateSection> &sections);
@@ -101,7 +104,13 @@ private:
     void addSelectedToCollection();
     void removeSelectedFromCollection();
     QStringList selectedPhotoPaths() const;
-    void scheduleThumbnails();
+    void scheduleThumbnails(const QVector<PhotoItem> &photos);
+    void scheduleMapThumbnails(const QVector<PhotoItem> &photos);
+    void setAlbumLayout(const QString &layout);
+    void setCollectionLayout(const QString &layout);
+    void applyAlbumListLayout();
+    void applyCollectionListLayout();
+    void updateLayoutActions();
     void focusSearch();
     void closeSearch();
     bool handleShortcut(QKeyEvent *event);
@@ -114,6 +123,7 @@ private:
     DiagnosticLog m_diagnostics;
     ConfigStore m_config;
     Database m_db;
+    NativeCache m_nativeCache;
     LibraryModel *m_model = nullptr;
     QTabBar *m_tabs = nullptr;
     QStackedWidget *m_pages = nullptr;
@@ -127,6 +137,16 @@ private:
     QPushButton *m_favoriteSelectedButton = nullptr;
     QPushButton *m_moveSelectedButton = nullptr;
     QPushButton *m_trashSelectedButton = nullptr;
+    QPushButton *m_exportSelectedButton = nullptr;
+    QPushButton *m_selectAllButton = nullptr;
+    QPushButton *m_clearSelectionButton = nullptr;
+    QLabel *m_selectionLabel = nullptr;
+    QPushButton *m_albumLayoutButton = nullptr;
+    QPushButton *m_collectionLayoutButton = nullptr;
+    QAction *m_albumListAction = nullptr;
+    QAction *m_albumGridAction = nullptr;
+    QAction *m_collectionListAction = nullptr;
+    QAction *m_collectionGridAction = nullptr;
     QPushButton *m_albumRenameButton = nullptr;
     QPushButton *m_albumDissolveButton = nullptr;
     QPushButton *m_albumDeleteButton = nullptr;
@@ -159,6 +179,11 @@ private:
     QString m_collectionName;
     QThreadPool m_thumbPool;
     QThreadPool m_workPool;
+    QSet<QString> m_pendingThumbKeys;
+    QSet<QString> m_failedThumbKeys;
+    QSet<QString> m_mapPendingThumbKeys;
+    QSet<QString> m_mapFailedThumbKeys;
+    quint64 m_albumIconToken = 0;
     std::shared_ptr<std::atomic_bool> m_generation;
     std::shared_ptr<std::atomic_bool> m_duplicateGeneration;
     std::shared_ptr<std::atomic_bool> m_mapGeneration;

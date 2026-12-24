@@ -34,6 +34,8 @@ class ConfigStoreTest {
         assertFalse(config.showHiddenFolders)
         assertEquals("system", config.themeMode)
         assertEquals("blue", config.accentColor)
+        assertEquals("grid", config.albumLayout)
+        assertEquals("grid", config.collectionLayout)
         assertFalse(config.hasLibrary)
         assertFalse(config.isConfigured)
     }
@@ -59,6 +61,32 @@ class ConfigStoreTest {
         val loaded = store.load()
         assertEquals("light", loaded.themeMode)
         assertEquals("green", loaded.accentColor)
+    }
+
+    @Test
+    fun savesAndReloadsAlbumAndCollectionLayout() {
+        file.writeText("""{"futureKey":42}""")
+        store.saveAlbumLayout("list")
+        store.saveCollectionLayout("list")
+
+        val loaded = ConfigStore(file).load()
+        assertEquals("list", loaded.albumLayout)
+        assertEquals("list", loaded.collectionLayout)
+        val text = file.readText()
+        assertTrue(text.contains("\"albumLayout\":\"list\""))
+        assertTrue(text.contains("\"collectionLayout\":\"list\""))
+        assertTrue(text.contains("\"futureKey\":42"))
+
+        store.saveAlbumLayout("mosaic")
+        assertEquals("grid", store.load().albumLayout)
+    }
+
+    @Test
+    fun unknownLayoutValuesFallBackToGrid() {
+        file.writeText("""{"albumLayout":"mosaic","collectionLayout":"list"}""")
+        val loaded = store.load()
+        assertEquals("grid", loaded.albumLayout)
+        assertEquals("list", loaded.collectionLayout)
     }
 
     @Test

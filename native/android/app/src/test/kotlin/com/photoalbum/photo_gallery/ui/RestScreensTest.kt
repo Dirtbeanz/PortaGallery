@@ -227,6 +227,45 @@ class RestScreensTest {
     }
 
     @Test
+    fun mapGroupsNearbyPhotosIntoOneThumbnailMarkerAndRequestsLeaders() {
+        val p1 = photo("a.jpg", "2024")
+        val p2 = photo("b.jpg", "2024")
+        val ui = mutableStateOf(
+            GalleryUiState(
+                isLoading = false,
+                configured = true,
+                photos = listOf(p1, p2),
+                mapPoints = listOf(
+                    MapPhoto(p1, 48.8566, 2.3522),
+                    MapPhoto(p2, 48.8567, 2.3523),
+                ),
+            ),
+        )
+        val clicked = mutableListOf<PhotoItem>()
+        val requested = mutableListOf<List<PhotoItem>>()
+        compose.setContent {
+            PortaGalleryTheme {
+                MapContent(
+                    state = ui.value,
+                    actions = MapActions(
+                        onPhotoClick = { clicked.add(it) },
+                        onVisiblePhotos = { requested.add(it) },
+                    ),
+                    tileLoader = { _, _, _ -> null },
+                )
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag(MapTestTags.MAP).assertIsDisplayed()
+        assertEquals(1, compose.onAllNodesWithTag(MapTestTags.MARKER).fetchSemanticsNodes().size)
+        compose.onAllNodesWithTag(MapTestTags.MARKER)[0].performClick()
+        // A cluster tap zooms in instead of opening a photo.
+        assertTrue(clicked.isEmpty())
+        assertTrue(requested.isNotEmpty())
+        assertEquals(listOf(p1.path), requested.last().map { it.path })
+    }
+
+    @Test
     fun mapProjectionScreenCoordinatesForFirstMarker() {
         val width = 320.0
         val height = 480.0

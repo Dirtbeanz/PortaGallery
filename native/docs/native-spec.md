@@ -16,8 +16,10 @@ Nothing is uploaded. Local metadata stays on the device.
 - **Android:** Kotlin + Jetpack Compose. `minSdk` 26, `compileSdk`/`targetSdk`
   36, JDK 17. Separate Gradle build in `native/android/`.
 - **Linux:** C++20 + Qt 6 Widgets. CMake build in `native/linux/`. Video
-  uses libmpv (not Qt Multimedia) with software decoding. HEIC/RAW thumbnails
-  will use `libheif` and ImageMagick, as in the Flutter app.
+  uses libmpv (not Qt Multimedia) with software decoding. Video thumbnails
+  use the `ffmpeg` CLI with an `mpv --vo=image` fallback. Image thumbnails use
+  the Qt decoder, with ImageMagick (`magick` or `convert`) and
+  `heif-thumbnailer` as fallback for formats Qt cannot decode.
 - **Linux AppImage:** `native/linux/packaging/build_appimage.sh` builds a
   self-contained AppDir (Qt 6, Qt plugins, libmpv, and its shared libraries;
   glibc and graphics drivers come from the system) and writes
@@ -42,6 +44,7 @@ Inside that folder:
 - `config.json`
 - `photo_gallery.db`
 - `thumbnails/`
+- `native_cache.db` (Linux only; see section 3.5)
 
 ### 3.2 `config.json`
 
@@ -52,7 +55,9 @@ Compatible JSON object. Keep unknown keys when writing.
   "libraryPath": "/path/to/photos",
   "showHiddenFolders": false,
   "theme": "system",
-  "accentColor": "blue"
+  "accentColor": "blue",
+  "albumLayout": "list",
+  "collectionLayout": "list"
 }
 ```
 
@@ -60,6 +65,10 @@ Compatible JSON object. Keep unknown keys when writing.
 - `showHiddenFolders`: default `false`.
 - `theme`: `system` (default), `light`, or `dark`.
 - `accentColor`: `blue` (default), `violet`, `green`, or `amber`.
+- `albumLayout`: `list` or `grid` for the folder albums view. Unset or invalid
+  values use the app default: `list` on Linux, `grid` on Android.
+- `collectionLayout`: `list` or `grid` for the collections view. Same defaults
+  as `albumLayout`.
 - Write atomically: write a temp file in the same folder, then rename it.
 
 ### 3.3 SQLite schema
@@ -99,6 +108,38 @@ Compatible JSON object. Keep unknown keys when writing.
 - If a thumbnail exists but its aspect ratio differs from the trusted original
   ratio by more than 5%, regenerate it.
 - Never decode the full original in a grid cell. Placeholders until ready.
+- Grid thumbnail work is bounded to the visible rows plus a cache margin.
+  Scrolling replaces stale queued work; hidden photos do not queue thumbnails.
+- Linux keeps grid pixmaps in a 128 MB memory cache. Small tiles store scaled
+  pixmaps at about twice the row height, so the widest zoom level keeps every
+  visible and near-screen thumbnail in memory without eviction.
+- Video thumbnails: grab one frame at 1 second (fallback to 0 seconds for short
+  clips), scale to fit 320 px, encode JPEG quality about 70. Linux uses
+  `ffmpeg` first and `mpv --vo=image` second. A cached video thumbnail stays
+  valid without reading the video again.
+- For non-video files, the cached thumbnail check trusts the aspect ratio only
+  when it is known: the scanner read the dimensions from metadata. A cached
+  1.0 counts as unknown because formats without a size reader (PNG, WebP, GIF,
+  AVIF and others) default to 1.0. Unknown ratios and video thumbnails use no
+  trusted ratio until the original dimensions or frame are decoded.
+- Image fallback: when the Qt decoder returns no image on Linux, try
+  ImageMagick (`magick -auto-orient -thumbnail 320x320> -quality 70`) and then
+  `heif-thumbnailer`.
+
+### 3.5 Native-only cache
+
+- `native_cache.db` is a SQLite sidecar for values that are not in the shared
+  v9 schema. It never changes `photo_gallery.db`.
+- Table `cache(kind, path, size_bytes, modified_at, value)`, primary key
+  `(kind, path)`.
+- Kinds: `gps` (value `"lat,lon"`, or empty for no location) and `signature`
+  (duplicate file signature `"length_headhash_tailhash"`).
+- A row is valid only while `size_bytes` and `modified_at` match the file.
+  Changed files are read again and replace their row.
+- The default scan extracts JPEG GPS from the same header read that gets the
+  date and dimensions, so the first map view usually reads no files again.
+- Android keeps the same GPS and duplicate signatures in memory for the
+  session; Linux persists them in `native_cache.db`.
 
 ## 4. Scanning rules
 
@@ -117,6 +158,12 @@ Compatible JSON object. Keep unknown keys when writing.
   subfolders, unless `showHiddenFolders` is true.
 - `album` = folder path relative to the library root, or `''` at the root.
 - Unreadable folders and files are skipped without stopping the scan.
+- Rescans reuse cached date and aspect ratio for files whose path, size,
+  modified time, and media type did not change. Only new or changed files
+  are read from disk.
+- Linux reads one 64 KB header per JPEG for date, dimensions, and GPS. The
+  map retry reads a larger prefix only when the EXIF block is truncated.
+- Duplicate scans reuse cached file signatures for unchanged files.
 - Default order: date taken, newest first. Photos without a date sort by
   modified time.
 - Sort modes: date taken, name, date modified, size. Each can be ascending or
@@ -135,8 +182,32 @@ Compatible JSON object. Keep unknown keys when writing.
 
 ## 6. Other behavior rules
 
+- **Grid zoom:** five levels. Desktop base row heights are
+  `30 / 48 / 72 / 116 / 200` px, scaled by 0.7 below 600 px width and 0.85
+  below 900 px. Level 2 is the default. Levels 0 and 1 group by year, level 2
+  by month, and levels 3 and 4 by day. Keyboard keys `1` to `5` select levels
+  0 to 4. The top-center date indicator shows the section at the viewport
+  center while scrolling and hides after 900 ms. A zoom change keeps the
+  anchored photo in view.
+- **Album and collection layout:** the album and collection views offer
+  List and Grid layouts. Each choice is saved in `config.json` and applies
+  immediately. Grid head album cards use the album cover thumbnail.
+- **Map:** photos appear as thumbnail markers. Photos within 56 screen pixels
+  form one marker with a count badge; zooming in spreads the group into single
+  thumbnails. Photos at the same place stay grouped at every zoom level. Tap
+  or click a group to zoom in; open the leader photo when the group cannot
+  split further. Map thumbnails are generated only for visible group leaders.
+- **Selection:** the selection UI shows the selected count. Linux has buttons
+  for Select All, Clear Selection, Favorite, Move to Album, Add to Collection,
+  Export, and Delete to Trash. Keys: `Ctrl+A` selects all, `Esc` clears the
+  selection (it closes search first when search is active), `Delete` moves the
+  selection to trash. Android shows `N selected` in the top bar with a Cancel
+  button, and the selection bar has Select all / Deselect all plus the bulk
+  actions. Bulk buttons are disabled when the selection is empty.
 - **Duplicates:** group by exact file size, then compare FNV-1a hashes of the
-  first 64 KB and the last 64 KB.
+  first 64 KB and the last 64 KB. The default duplicate scan stores each
+  signature in the native cache; repeat scans hash nothing for unchanged
+  files.
 - **Trash:** move files to `<library>/.trash/`. Emptying the trash deletes
   files permanently. Restoring puts files back at their original path.
 - **Import:** copy files, do not move. Stamp the copy with the source capture
@@ -179,7 +250,7 @@ Compatible JSON object. Keep unknown keys when writing.
 0. **Bootstrap** — branch, folder layout, builds, tests, CI, spec, checklist.
 1. **Engine (Android)** — config, SQLite v9 layer, scanner, EXIF dates,
    thumbnail cache, folder picker, cached startup, background rescan.
-2. **Grid (Android)** — justified grid, 4 zoom levels, date groups, sort,
+2. **Grid (Android)** — justified grid, 5 zoom levels, date groups, sort,
    top date indicator, placeholders, lazy rows.
 3. **Viewer (Android)** — zoom, swipe, preload, EXIF panel, rotate, trash.
 4. **Organize (Android)** — favorites, tags/comments, folder albums, virtual

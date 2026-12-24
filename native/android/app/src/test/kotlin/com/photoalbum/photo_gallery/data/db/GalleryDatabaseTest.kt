@@ -202,12 +202,14 @@ class GalleryDatabaseTest {
         db.savePhotoCache(photos)
 
         assertEquals(photos, db.loadPhotoCache())
+        assertTrue(db.loadPhotoCacheEntries()!!.all { it.valid })
 
         // Rewrite with cache version 0: ratio and date must be ignored, as in Flutter.
         db.savePhotoCache(photos)
         db.db().execSQL("UPDATE photo_cache SET ratio_version = 0, date_version = 0, aspect_ratio = 2.0")
         val loaded = db.loadPhotoCache()!!
         assertTrue(loaded.all { it.aspectRatio == 1.0 && it.dateTakenMs == null })
+        assertTrue(db.loadPhotoCacheEntries()!!.none { it.valid })
     }
 
     @Test

@@ -1,23 +1,22 @@
 #pragma once
 
+#include "mapclusters.h"
 #include "mapprojection.h"
 #include "scanner.h"
 
+#include <QCache>
 #include <QHash>
 #include <QImage>
 #include <QNetworkAccessManager>
+#include <QPixmap>
 #include <QPoint>
 #include <QSet>
+#include <QStringList>
+#include <QTimer>
 #include <QVector>
 #include <QWidget>
 
-struct MapPhoto {
-    PhotoItem photo;
-    double lat = 0.0;
-    double lon = 0.0;
-};
-
-/** Online OpenStreetMap tile map with photo markers. */
+/** Online OpenStreetMap tile map with clustered photo thumbnails. */
 class MapView : public QWidget {
     Q_OBJECT
 
@@ -25,9 +24,13 @@ public:
     explicit MapView(QWidget *parent = nullptr);
 
     void setPoints(const QVector<MapPhoto> &points);
+    bool needsThumbnail(const PhotoItem &item) const;
+    void setThumbnail(const PhotoItem &item, const QPixmap &pixmap);
+    void markThumbnailFailed(const PhotoItem &item);
 
 signals:
     void photoActivated(const QString &path);
+    void visiblePhotosChanged(const QVector<PhotoItem> &photos);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -39,6 +42,10 @@ protected:
 private:
     void requestTiles();
     void requestTile(const MapTile &tile);
+    void scheduleVisibleRequest();
+    void emitVisibleRequest();
+    QVector<MapCluster> clustersForCurrentView() const;
+    void paintCluster(QPainter &painter, const MapCluster &cluster) const;
     bool activateMarker(const QPointF &pos);
 
     QNetworkAccessManager m_network;
@@ -51,4 +58,9 @@ private:
     QPoint m_pressPos;
     QPoint m_lastPos;
     bool m_dragging = false;
+    QCache<QString, QPixmap> m_thumbs;
+    QSet<QString> m_failedThumbs;
+    QTimer *m_requestTimer = nullptr;
+    QStringList m_requestedKeys;
+    QVector<PhotoItem> m_requestedPhotos;
 };

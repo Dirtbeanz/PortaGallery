@@ -18,6 +18,8 @@ private slots:
     void skipsSymlinks();
     void readsHeicAndVideoDates();
     void readsHeicAndRawAspectRatios();
+    void marksAspectRatioKnownOnlyWhenDimensionsRead();
+    void reusesUnchangedCacheAndReadsChangedFile();
 };
 
 static void touch(const QString &path)
@@ -169,16 +171,83 @@ void TestScanner::readsHeicAndRawAspectRatios()
     for (const PhotoItem &p : photos) {
         if (p.name == "rot.heic") {
             QVERIFY(qAbs(p.aspectRatio - 0.75) < 0.001);
+            QVERIFY(p.aspectRatioKnown);
             ++checked;
         } else if (p.name == "raw.dng") {
             QVERIFY(qAbs(p.aspectRatio - 1.5) < 0.001);
+            QVERIFY(p.aspectRatioKnown);
             ++checked;
         } else if (p.name == "plain.jpg") {
             QVERIFY(qAbs(p.aspectRatio - 4.0 / 3.0) < 0.001);
+            QVERIFY(p.aspectRatioKnown);
             ++checked;
         }
     }
     QCOMPARE(checked, 3);
+}
+
+void TestScanner::marksAspectRatioKnownOnlyWhenDimensionsRead()
+{
+    QTemporaryDir temp;
+    const QString root = temp.path();
+    {
+        QFile jpg(QDir(root).filePath("square.jpg"));
+        QVERIFY(jpg.open(QIODevice::WriteOnly));
+        const QByteArray data = TestData::solidJpeg(40, 40);
+        QCOMPARE(jpg.write(data), data.size());
+    }
+    touch(QDir(root).filePath("unknown.png"));
+
+    const auto photos = Scanner(false).scan(root);
+    QCOMPARE(photos.size(), 2);
+    for (const PhotoItem &p : photos) {
+        if (p.name == "square.jpg") {
+            QCOMPARE(p.aspectRatio, 1.0);
+            QVERIFY(p.aspectRatioKnown);
+        } else if (p.name == "unknown.png") {
+            QCOMPARE(p.aspectRatio, 1.0);
+            QVERIFY(!p.aspectRatioKnown);
+        }
+    }
+}
+
+void TestScanner::reusesUnchangedCacheAndReadsChangedFile()
+{
+    QTemporaryDir temp;
+    const QString root = temp.path();
+    const QString path = QDir(root).filePath("plain.jpg");
+    QFile f(path);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    const QByteArray jpeg = TestData::solidJpeg(40, 30);
+    QCOMPARE(f.write(jpeg), jpeg.size());
+    f.close();
+
+    const QFileInfo info(path);
+    PhotoItem cached;
+    cached.path = path;
+    cached.sizeBytes = info.size();
+    cached.modifiedAtMs = info.lastModified().toMSecsSinceEpoch();
+    cached.isVideo = false;
+    cached.aspectRatio = 2.5;
+    cached.aspectRatioKnown = true;
+    cached.dateTakenMs = 123456789LL;
+    QHash<QString, PhotoItem> cache;
+    cache.insert(path, cached);
+
+    const auto reused = Scanner(false).scan(root, cache);
+    QCOMPARE(reused.size(), 1);
+    QCOMPARE(reused[0].dateTakenMs.value_or(0), 123456789LL);
+    QCOMPARE(reused[0].aspectRatio, 2.5);
+    QVERIFY(reused[0].aspectRatioKnown);
+
+    QVERIFY(f.open(QIODevice::Append));
+    QCOMPARE(f.write("x"), 1);
+    f.close();
+    const auto fresh = Scanner(false).scan(root, cache);
+    QCOMPARE(fresh.size(), 1);
+    QVERIFY(!fresh[0].dateTakenMs.has_value());
+    QVERIFY(qAbs(fresh[0].aspectRatio - 4.0 / 3.0) < 0.001);
+    QVERIFY(fresh[0].aspectRatioKnown);
 }
 
 QTEST_MAIN(TestScanner)

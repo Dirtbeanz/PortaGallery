@@ -15,4 +15,8 @@ namespace Gps {
 bool isCandidate(const QString &path);
 std::optional<GeoPoint> read(const QString &path);
 
+/** Cache text form: empty for no location, otherwise "lat,lon". */
+QString encode(const std::optional<GeoPoint> &point);
+std::optional<GeoPoint> decode(const QString &value);
+
 } // namespace Gps

@@ -96,7 +96,7 @@ class GalleryScreenTest {
         val gridWidthDp = pxToDp(compose.onNodeWithTag(GridTestTags.GRID).fetchSemanticsNode().size.width)
         var previousHeight = 0f
 
-        for (zoom in 0..3) {
+        for (zoom in ZoomLevels.MIN..ZoomLevels.MAX) {
             compose.runOnIdle { uiState.value = uiState.value.copy(zoomLevel = zoom) }
             compose.waitForIdle()
 
@@ -121,7 +121,7 @@ class GalleryScreenTest {
     @Test
     fun zoomAndSortControlsSendActions() {
         val sections = listOf(DateSection("March 2024", listOf(photo("a.jpg"))))
-        val uiState = mutableStateOf(state(sections, zoom = 1))
+        val uiState = mutableStateOf(state(sections, zoom = 2))
         val zooms = mutableListOf<Int>()
         val sorts = mutableListOf<SortMode>()
         compose.setContent {
@@ -136,7 +136,7 @@ class GalleryScreenTest {
 
         compose.onNodeWithTag(GridTestTags.ZOOM_IN).performClick()
         compose.onNodeWithTag(GridTestTags.ZOOM_OUT).performClick()
-        assertEquals(listOf(2, 0), zooms)
+        assertEquals(listOf(3, 1), zooms)
 
         compose.onNodeWithTag(GridTestTags.SORT).performClick()
         compose.onNodeWithText("Name ↑").performClick()
@@ -193,7 +193,7 @@ class GalleryScreenTest {
         compose.setContent {
             PortaGalleryTheme {
                 GalleryContent(
-                    state(sections, zoom = 1),
+                    state(sections, zoom = 2),
                     emptyMap(),
                     GalleryActions(onVisiblePhotos = { list -> requested.add(list.map { it.path }) }),
                 )
@@ -243,7 +243,7 @@ class GalleryScreenTest {
 
     @Test
     fun tabClicksSendActions() {
-        val ui = mutableStateOf(state(listOf(DateSection("March 2024", listOf(photo("a.jpg")))), zoom = 1))
+        val ui = mutableStateOf(state(listOf(DateSection("March 2024", listOf(photo("a.jpg")))), zoom = 2))
         val tabs = mutableListOf<GalleryTab>()
         compose.setContent {
             PortaGalleryTheme {
@@ -265,7 +265,7 @@ class GalleryScreenTest {
 
     @Test
     fun searchFieldSendsQueryAndCloseClearsIt() {
-        val ui = mutableStateOf(state(listOf(DateSection("March 2024", listOf(photo("beach.jpg")))), zoom = 1))
+        val ui = mutableStateOf(state(listOf(DateSection("March 2024", listOf(photo("beach.jpg")))), zoom = 2))
         val queries = mutableListOf<String>()
         compose.setContent {
             PortaGalleryTheme {
@@ -386,7 +386,7 @@ class GalleryScreenTest {
         val p2 = photo("b.jpg")
         val sections = listOf(DateSection("March 2024", listOf(p1, p2)))
         val ui = mutableStateOf(
-            state(sections, zoom = 1).copy(
+            state(sections, zoom = 2).copy(
                 selectionMode = true,
                 selectedPaths = setOf(p1.path, p2.path),
                 favoritePaths = setOf(p1.path, p2.path),
@@ -402,6 +402,8 @@ class GalleryScreenTest {
                     GalleryActions(
                         onPhotoClick = { calls.add("open:${it.name}") },
                         onToggleSelected = { calls.add("toggle:${it.name}") },
+                        onSelectAll = { calls.add("select-all") },
+                        onDeselectAll = { calls.add("deselect-all") },
                         onClearSelection = { calls.add("clear") },
                         onBulkFavorite = { calls.add("fav:$it") },
                         onBulkDelete = { bulkDelete++ },
@@ -410,7 +412,8 @@ class GalleryScreenTest {
             }
         }
         compose.onNodeWithTag(GridTestTags.SELECTION_BAR).assertIsDisplayed()
-        compose.onNodeWithText("✕ 2").assertIsDisplayed()
+        compose.onNodeWithTag(GridTestTags.SELECTION_COUNT).assertIsDisplayed()
+        compose.onNodeWithText("2 selected").assertIsDisplayed()
         compose.onNodeWithTag(GridTestTags.TAB_PHOTOS).assertDoesNotExist()
         compose.onNodeWithTag(GridTestTags.SELECT).assertDoesNotExist()
 
@@ -419,7 +422,10 @@ class GalleryScreenTest {
 
         compose.onNodeWithTag(GridTestTags.BULK_FAVORITE).performClick()
         assertTrue(calls.contains("fav:false"))
-        compose.onNodeWithTag(GridTestTags.BULK_CLEAR).performClick()
+        compose.onNodeWithText("Deselect all").assertIsDisplayed()
+        compose.onNodeWithTag(GridTestTags.BULK_SELECT_ALL).performClick()
+        assertTrue(calls.contains("deselect-all"))
+        compose.onNodeWithTag(GridTestTags.SELECTION_CANCEL).performClick()
         assertTrue(calls.contains("clear"))
         compose.onNodeWithTag(GridTestTags.BULK_REMOVE).assertDoesNotExist()
 
@@ -439,11 +445,98 @@ class GalleryScreenTest {
     }
 
     @Test
+    fun selectionCountSelectAllAndCancelWorkWithPartialSelection() {
+        val p1 = photo("a.jpg")
+        val p2 = photo("b.jpg")
+        val sections = listOf(DateSection("March 2024", listOf(p1, p2)))
+        val ui = mutableStateOf(
+            state(sections, zoom = 2).copy(
+                selectionMode = true,
+                selectedPaths = setOf(p1.path),
+            ),
+        )
+        val calls = mutableListOf<String>()
+        compose.setContent {
+            PortaGalleryTheme {
+                GalleryContent(
+                    ui.value,
+                    emptyMap(),
+                    GalleryActions(
+                        onSelectAll = { calls.add("select-all") },
+                        onDeselectAll = { calls.add("deselect-all") },
+                        onClearSelection = { calls.add("clear") },
+                    ),
+                )
+            }
+        }
+        compose.onNodeWithText("1 selected").assertIsDisplayed()
+        compose.onNodeWithText("Select all").assertIsDisplayed()
+        compose.onNodeWithTag(GridTestTags.BULK_SELECT_ALL).performClick()
+        assertEquals(listOf("select-all"), calls)
+        compose.onNodeWithTag(GridTestTags.SELECTION_CANCEL).performClick()
+        assertEquals(listOf("select-all", "clear"), calls)
+
+        compose.runOnIdle { ui.value = ui.value.copy(selectedPaths = emptySet()) }
+        compose.waitForIdle()
+        compose.onNodeWithText("0 selected").assertIsDisplayed()
+        compose.onNodeWithTag(GridTestTags.BULK_FAVORITE).assertIsNotEnabled()
+        compose.onNodeWithTag(GridTestTags.BULK_TRASH).assertIsNotEnabled()
+    }
+
+    @Test
+    fun albumsRootLayoutMenuSendsLayoutChoicesAndListLayoutRendersRows() {
+        val albums = listOf(Album("2024", "2024", "", 3))
+        val collections = listOf(VirtualAlbum(3, "Trip", 2))
+        val ui = mutableStateOf(
+            GalleryUiState(
+                isLoading = false,
+                configured = true,
+                tab = GalleryTab.ALBUMS,
+                albums = albums,
+                virtualAlbums = collections,
+                albumLayout = "grid",
+                collectionLayout = "grid",
+            ),
+        )
+        val calls = mutableListOf<String>()
+        compose.setContent {
+            PortaGalleryTheme {
+                GalleryContent(
+                    ui.value,
+                    emptyMap(),
+                    GalleryActions(
+                        onSetAlbumLayout = { calls.add("album:$it") },
+                        onSetCollectionLayout = { calls.add("collection:$it") },
+                    ),
+                )
+            }
+        }
+        compose.onNodeWithText("Collections").assertIsDisplayed()
+        compose.onNodeWithText("Folders").assertIsDisplayed()
+        compose.onNodeWithTag(GridTestTags.ALBUM_LAYOUT).performClick()
+        compose.onNodeWithText("Albums: List").performClick()
+        compose.onNodeWithTag(GridTestTags.ALBUM_LAYOUT).performClick()
+        compose.onNodeWithText("Collections: List").performClick()
+        assertEquals(listOf("album:list", "collection:list"), calls)
+
+        compose.runOnIdle {
+            ui.value = ui.value.copy(albumLayout = "list", collectionLayout = "list")
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Collections").assertIsDisplayed()
+        compose.onNodeWithText("Folders").assertIsDisplayed()
+        compose.onNodeWithText("3 photos").assertIsDisplayed()
+        compose.onNodeWithText("Trip").assertIsDisplayed()
+        compose.onNodeWithTag(GridTestTags.ALBUM_CARD).assertIsDisplayed()
+        compose.onNodeWithTag(GridTestTags.COLLECTION_CARD).assertIsDisplayed()
+    }
+
+    @Test
     fun selectionBarCollectionAndAlbumChoosersAndRemove() {
         val p = photo("a.jpg")
         val sections = listOf(DateSection("March 2024", listOf(p)))
         val ui = mutableStateOf(
-            state(sections, zoom = 1).copy(
+            state(sections, zoom = 2).copy(
                 selectionMode = true,
                 selectedPaths = setOf(p.path),
                 albums = listOf(Album("2024", "2024", p.path, 1), Album("Photos", "", p.path, 1)),
@@ -484,7 +577,7 @@ class GalleryScreenTest {
     @Test
     fun selectButtonAndLongPressStartSelection() {
         val p = photo("a.jpg")
-        val ui = mutableStateOf(state(listOf(DateSection("March 2024", listOf(p))), zoom = 1))
+        val ui = mutableStateOf(state(listOf(DateSection("March 2024", listOf(p))), zoom = 2))
         var toggles = 0
         val entered = mutableListOf<String>()
         compose.setContent {
@@ -604,7 +697,7 @@ class GalleryScreenTest {
     fun albumDetailActionsSendRenameDissolveDelete() {
         val p = photo("a.jpg")
         val ui = mutableStateOf(
-            state(listOf(DateSection("March 2024", listOf(p))), zoom = 1).copy(
+            state(listOf(DateSection("March 2024", listOf(p))), zoom = 2).copy(
                 tab = GalleryTab.ALBUMS,
                 albumPath = "2024",
                 albums = listOf(Album("2024", "2024", p.path, 1)),
@@ -698,7 +791,7 @@ class GalleryScreenTest {
         compose.setContent {
             PortaGalleryTheme {
                 GalleryContent(
-                    state(sections, zoom = 1),
+                    state(sections, zoom = 2),
                     emptyMap(),
                     GalleryActions(
                         onImportPick = { calls.add("import") },
@@ -729,7 +822,7 @@ class GalleryScreenTest {
         compose.setContent {
             PortaGalleryTheme {
                 GalleryContent(
-                    state(sections, zoom = 1).copy(driveMissing = true),
+                    state(sections, zoom = 2).copy(driveMissing = true),
                     emptyMap(),
                     GalleryActions(onRescan = { rescans++ }),
                 )
@@ -747,7 +840,7 @@ class GalleryScreenTest {
         compose.setContent {
             PortaGalleryTheme {
                 GalleryContent(
-                    state(listOf(DateSection("March 2024", listOf(p))), zoom = 1).copy(
+                    state(listOf(DateSection("March 2024", listOf(p))), zoom = 2).copy(
                         selectionMode = true,
                         selectedPaths = setOf(p.path),
                     ),

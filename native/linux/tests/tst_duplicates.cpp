@@ -16,6 +16,7 @@ private slots:
     void differentSizesReportNoCandidates();
     void largeFilesWithSameHeadAndTailMatchAndMiddleDoesNotCount();
     void missingFileIsSkipped();
+    void usesCachedSignaturesAndStoresMisses();
 };
 
 static PhotoItem item(const QString &path)
@@ -144,6 +145,76 @@ void TestDuplicates::missingFileIsSkipped()
     PhotoItem missing2 = missing;
     missing2.path = QStringLiteral("/also/missing.jpg");
     QVERIFY(DuplicateFinder::findDuplicates({missing, missing2}).isEmpty());
+}
+
+void TestDuplicates::usesCachedSignaturesAndStoresMisses()
+{
+    QTemporaryDir temp;
+    const QString root = temp.path();
+    QByteArray content(1000, '\0');
+    for (int i = 0; i < content.size(); i++)
+        content[i] = char(i % 256);
+    QByteArray other(1000, '\0');
+    for (int i = 0; i < other.size(); i++)
+        other[i] = char((i * 7 + 3) % 256);
+    const QString a = QDir(root).filePath("a.jpg");
+    const QString b = QDir(root).filePath("b.jpg");
+    const QString c = QDir(root).filePath("c.jpg");
+    const QString d = QDir(root).filePath("d.jpg");
+    writeFile(a, content);
+    writeFile(b, content);
+    writeFile(c, other);
+    writeFile(d, other);
+    const QVector<PhotoItem> photos = {item(a), item(b), item(c), item(d)};
+
+    QHash<QString, QString> stored;
+    QVector<QPair<QString, QString>> seen;
+    const auto first = DuplicateFinder::findDuplicates(
+        photos, {}, {},
+        [&](const PhotoItem &photo, const QString &sig) {
+            stored.insert(photo.path, sig);
+            seen.push_back({photo.path, sig});
+        });
+    QCOMPARE(first.size(), 2);
+    QCOMPARE(seen.size(), 4);
+    QCOMPARE(stored.size(), 4);
+    QVERIFY(stored[a].startsWith(QStringLiteral("1000_")));
+    QCOMPARE(stored[a], stored[b]);
+    QCOMPARE(stored[c], stored[d]);
+    QVERIFY(stored[a] != stored[c]);
+
+    int storeCalls = 0;
+    QVector<QString> lookups;
+    const auto second = DuplicateFinder::findDuplicates(
+        photos, {},
+        [&](const PhotoItem &photo) -> std::optional<QString> {
+            lookups.push_back(photo.path);
+            const auto it = stored.constFind(photo.path);
+            return it == stored.cend() ? std::nullopt : std::optional<QString>(*it);
+        },
+        [&](const PhotoItem &, const QString &) { storeCalls++; });
+    QCOMPARE(second.size(), first.size());
+    QCOMPARE(storeCalls, 0);
+    QCOMPARE(lookups.size(), 4);
+
+    // A miss for one changed file hashes only that file and stores its new value.
+    stored.remove(a);
+    int secondStoreCalls = 0;
+    QString restoredPath;
+    const auto third = DuplicateFinder::findDuplicates(
+        photos, {},
+        [&](const PhotoItem &photo) -> std::optional<QString> {
+            const auto it = stored.constFind(photo.path);
+            return it == stored.cend() ? std::nullopt : std::optional<QString>(*it);
+        },
+        [&](const PhotoItem &photo, const QString &sig) {
+            secondStoreCalls++;
+            restoredPath = photo.path;
+            stored.insert(photo.path, sig);
+        });
+    QCOMPARE(third.size(), 2);
+    QCOMPARE(secondStoreCalls, 1);
+    QCOMPARE(restoredPath, a);
 }
 
 QTEST_MAIN(TestDuplicates)

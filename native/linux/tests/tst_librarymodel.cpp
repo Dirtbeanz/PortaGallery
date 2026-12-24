@@ -1,4 +1,7 @@
 #include "librarymodel.h"
+#include "gps.h"
+#include "nativecache.h"
+#include "testdata.h"
 
 #include <QDir>
 #include <QSignalSpy>
@@ -14,6 +17,8 @@ private slots:
     void appliesDateOverrides();
     void cachedStartupShowsCacheThenRescanUpdates();
     void rescanKeepsMetadata();
+    void defaultRescanReusesUnchangedCacheAndRefreshesChanged();
+    void defaultScanStoresGpsRowsInNativeCache();
 };
 
 static CachedPhoto cachedRow(const QString &path, const QString &name, const QString &album,
@@ -48,15 +53,23 @@ void TestLibraryModel::cacheRowsFilterAndMap()
     QCOMPARE(result[0].name, QString("b.mp4"));
     QCOMPARE(result[1].name, QString("a.jpg"));
     QVERIFY(result[0].isVideo);
+    QVERIFY(!result[0].aspectRatioKnown);
     QCOMPARE(result[0].album, QString("Album"));
     QVERIFY(!result[1].isVideo);
     QCOMPARE(result[1].aspectRatio, 1.5);
+    QVERIFY(result[1].aspectRatioKnown);
     QCOMPARE(result[1].dateTakenMs.value_or(0), 1700000000000LL);
+    const PhotoItem squareCached =
+        LibraryModel::photoFromCache(cachedRow("/lib/sq.jpg", "sq.jpg", "", 1, false, 1.0));
+    QCOMPARE(squareCached.aspectRatio, 1.0);
+    QVERIFY(!squareCached.aspectRatioKnown);
 
     const CachedPhoto back = LibraryModel::cachedFromPhoto(result[1]);
     QCOMPARE(back.path, a);
     QCOMPARE(back.modifiedAt, 500);
     QCOMPARE(back.dateTaken.value_or(0), 1700000000000LL);
+    QCOMPARE(back.ratioVersion, 2);
+    QCOMPARE(back.dateVersion, 2);
     QVERIFY(LibraryModel::cachedPhotosForRoot({rowA}, QString()).isEmpty());
 }
 
@@ -161,6 +174,109 @@ void TestLibraryModel::rescanKeepsMetadata()
     QCOMPARE(db.allNotes().value(a).comment, QString("note"));
     QCOMPARE(db.rotationOverrides().value(a), 2);
     QCOMPARE(db.loadPhotoCache().size(), 1);
+}
+
+void TestLibraryModel::defaultRescanReusesUnchangedCacheAndRefreshesChanged()
+{
+    QTemporaryDir temp;
+    const QString root = temp.path();
+    const QString path = QDir(root).filePath("fake.jpg");
+    const QByteArray payload = "not an image";
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(payload), payload.size());
+    file.close();
+
+    const QFileInfo info(path);
+    CachedPhoto row;
+    row.path = path;
+    row.name = "fake.jpg";
+    row.album = "";
+    row.sizeBytes = info.size();
+    row.modifiedAt = info.lastModified().toMSecsSinceEpoch();
+    row.aspectRatio = 2.5;
+    row.dateTaken = 1700000000000LL;
+
+    Database db;
+    QVERIFY(db.open(QDir(root).filePath("test.db")));
+    QVERIFY(db.savePhotoCache({row}));
+
+    LibraryModel model(&db);
+    model.loadCachedAndRescan(root, false);
+    QTRY_VERIFY(!model.isScanning());
+    QCOMPARE(model.photos().size(), 1);
+    QCOMPARE(model.photos()[0].dateTakenMs.value_or(0), 1700000000000LL);
+    QCOMPARE(model.photos()[0].aspectRatio, 2.5);
+
+    const QVector<CachedPhoto> saved = db.loadPhotoCache();
+    QCOMPARE(saved.size(), 1);
+    QCOMPARE(saved[0].ratioVersion, 2);
+    QCOMPARE(saved[0].dateVersion, 2);
+
+    QVERIFY(file.open(QIODevice::Append));
+    QCOMPARE(file.write("+"), 1);
+    file.close();
+    model.rescan(root, false);
+    QTRY_VERIFY(!model.isScanning());
+    QCOMPARE(model.photos().size(), 1);
+    QVERIFY(!model.photos()[0].dateTakenMs.has_value());
+    QCOMPARE(model.photos()[0].aspectRatio, 1.0);
+}
+
+void TestLibraryModel::defaultScanStoresGpsRowsInNativeCache()
+{
+    QTemporaryDir temp;
+    const QString root = QDir(temp.path()).filePath(QStringLiteral("lib"));
+    QVERIFY(QDir().mkpath(root));
+    const auto writeBytes = [&](const QString &name, const QByteArray &bytes) -> QString {
+        const QString path = QDir(root).filePath(name);
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size())
+            return QString();
+        return path;
+    };
+    const QString gpsPath = writeBytes(QStringLiteral("gps.jpg"),
+                                       TestData::buildJpegHeader(TestData::gpsTiff(), 300, 200));
+    const QString plainPath = writeBytes(QStringLiteral("plain.jpg"), TestData::solidJpeg(30, 20));
+    const QString pngPath = writeBytes(QStringLiteral("image.png"), QByteArray("not really png", 13));
+    QVERIFY(!gpsPath.isEmpty() && !plainPath.isEmpty() && !pngPath.isEmpty());
+
+    Database db;
+    QVERIFY(db.open(QDir(temp.path()).filePath(QStringLiteral("test.db"))));
+    NativeCache nativeCache;
+    QVERIFY(nativeCache.open(QDir(temp.path()).filePath(QStringLiteral("native_cache.db"))));
+    LibraryModel model(&db, {}, nullptr, &nativeCache);
+    model.rescan(root, false);
+    QTRY_VERIFY(!model.isScanning());
+    QCOMPARE(model.photos().size(), 3);
+
+    QHash<QString, NativeCacheEntry> rows = nativeCache.load(QStringLiteral("gps"));
+    QVERIFY(rows.contains(gpsPath));
+    QVERIFY(rows.contains(plainPath));
+    QVERIFY(!rows.contains(pngPath));
+    const QFileInfo gpsInfo(gpsPath);
+    QCOMPARE(rows.value(gpsPath).sizeBytes, gpsInfo.size());
+    QCOMPARE(rows.value(gpsPath).modifiedAt, gpsInfo.lastModified().toMSecsSinceEpoch());
+    const auto point = Gps::decode(rows.value(gpsPath).value);
+    QVERIFY(point.has_value());
+    QVERIFY(qAbs(point->lat - 48.8566) < 0.001);
+    QVERIFY(qAbs(point->lon - 2.3522) < 0.001);
+    QVERIFY(rows.value(plainPath).value.isEmpty());
+    QVERIFY(!Gps::decode(rows.value(plainPath).value).has_value());
+
+    // A changed file without GPS replaces its cached row with an empty value.
+    {
+        QFile f(gpsPath);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        const QByteArray plain = TestData::solidJpeg(60, 40);
+        QCOMPARE(f.write(plain), plain.size());
+    }
+    model.rescan(root, false);
+    QTRY_VERIFY(!model.isScanning());
+    rows = nativeCache.load(QStringLiteral("gps"));
+    QVERIFY(rows.contains(gpsPath));
+    QVERIFY(rows.value(gpsPath).value.isEmpty());
+    QCOMPARE(rows.value(gpsPath).sizeBytes, QFileInfo(gpsPath).size());
 }
 
 QTEST_MAIN(TestLibraryModel)

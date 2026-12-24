@@ -30,6 +30,8 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QHBoxLayout>
+#include <QHash>
+#include <QIcon>
 #include <QImage>
 #include <QInputDialog>
 #include <QKeyEvent>
@@ -39,6 +41,8 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPixmap>
 #include <QPointer>
 #include <QPushButton>
@@ -92,16 +96,26 @@ QString duplicateGroupStatus(int groups)
 }
 
 QWidget *makeListPage(QWidget *parent, QListWidget *&list, const QString &hint,
-                      const QVector<QPair<QString, std::function<void()>>> &buttons)
+                      const QVector<QPair<QString, std::function<void()>>> &buttons,
+                      QPushButton **layoutButton = nullptr)
 {
     auto *page = new QWidget(parent);
     auto *layout = new QVBoxLayout(page);
     layout->setContentsMargins(16, 14, 16, 16);
     layout->setSpacing(10);
+    auto *topRow = new QHBoxLayout();
+    topRow->setSpacing(8);
     auto *hintLabel = new QLabel(hint, page);
     hintLabel->setProperty("hint", true);
     hintLabel->setWordWrap(true);
-    layout->addWidget(hintLabel);
+    topRow->addWidget(hintLabel, 1);
+    if (layoutButton) {
+        auto *button = new QPushButton(QStringLiteral("Layout: List"), page);
+        button->setFocusPolicy(Qt::NoFocus);
+        topRow->addWidget(button);
+        *layoutButton = button;
+    }
+    layout->addLayout(topRow);
     list = new QListWidget(page);
     layout->addWidget(list, 1);
     auto *row = new QHBoxLayout();
@@ -115,6 +129,46 @@ QWidget *makeListPage(QWidget *parent, QListWidget *&list, const QString &hint,
     row->addStretch(1);
     layout->addLayout(row);
     return page;
+}
+
+QIcon placeholderCoverIcon(const QString &glyph)
+{
+    QPixmap pm(160, 120);
+    pm.fill(Qt::transparent);
+    QPainter painter(&pm);
+    painter.setRenderHint(QPainter::Antialiasing);
+    const Theme::Colors &c = Theme::colors();
+    QPainterPath path;
+    path.addRoundedRect(QRectF(0.5, 0.5, 159.0, 119.0), 12.0, 12.0);
+    painter.fillPath(path, c.surfaceAlt);
+    QFont font = painter.font();
+    font.setPointSizeF(28.0);
+    font.setBold(true);
+    painter.setFont(font);
+    painter.setPen(c.accent);
+    painter.drawText(pm.rect(), Qt::AlignCenter, glyph);
+    return QIcon(pm);
+}
+
+QIcon coverIconFromImage(const QImage &image)
+{
+    if (image.isNull())
+        return {};
+    const QSize target(160, 120);
+    const QImage scaled = image.scaled(target, Qt::KeepAspectRatioByExpanding,
+                                       Qt::SmoothTransformation);
+    const QRect crop((scaled.width() - target.width()) / 2,
+                     (scaled.height() - target.height()) / 2, target.width(), target.height());
+    const QPixmap source = QPixmap::fromImage(scaled.copy(crop));
+    QPixmap rounded(target);
+    rounded.fill(Qt::transparent);
+    QPainter painter(&rounded);
+    painter.setRenderHint(QPainter::Antialiasing);
+    QPainterPath path;
+    path.addRoundedRect(QRectF(0.5, 0.5, 159.0, 119.0), 12.0, 12.0);
+    painter.setClipPath(path);
+    painter.drawPixmap(0, 0, source);
+    return QIcon(rounded);
 }
 } // namespace
 
@@ -134,7 +188,9 @@ MainWindow::MainWindow(QWidget *parent)
     m_config.load();
     if (!m_db.open(AppPaths::databaseFile()))
         m_dbError = m_db.lastError();
-    m_model = new LibraryModel(&m_db, {}, this);
+    if (!m_nativeCache.open(AppPaths::nativeCacheFile()))
+        m_diagnostics.log(QStringLiteral("CACHE open failed error=%1").arg(m_nativeCache.lastError()));
+    m_model = new LibraryModel(&m_db, {}, this, &m_nativeCache);
 
     auto *central = new QWidget(this);
     auto *rootLayout = new QVBoxLayout(central);
@@ -203,24 +259,50 @@ MainWindow::MainWindow(QWidget *parent)
     m_searchEdit->setMaximumWidth(280);
     m_searchEdit->installEventFilter(this);
     tools->addWidget(m_searchEdit);
+    m_selectAllButton = new QPushButton(QStringLiteral("Select All"), gridPage);
+    m_selectAllButton->setFocusPolicy(Qt::NoFocus);
+    m_selectAllButton->setToolTip(QStringLiteral("Select all photos (Ctrl+A)"));
+    tools->addWidget(m_selectAllButton);
     tools->addStretch(1);
-    m_favoriteSelectedButton = new QPushButton(QStringLiteral("Favorite Selected"), gridPage);
-    m_moveSelectedButton = new QPushButton(QStringLiteral("Move to Album..."), gridPage);
-    m_trashSelectedButton = new QPushButton(QStringLiteral("Delete to Trash"), gridPage);
     m_albumRenameButton = new QPushButton(QStringLiteral("Rename Album..."), gridPage);
     m_albumDissolveButton = new QPushButton(QStringLiteral("Dissolve Album"), gridPage);
     m_albumDeleteButton = new QPushButton(QStringLiteral("Delete Album and Photos"), gridPage);
-    m_trashSelectedButton->setProperty("danger", true);
     m_albumDeleteButton->setProperty("danger", true);
-    for (QPushButton *button : {m_favoriteSelectedButton, m_moveSelectedButton, m_trashSelectedButton,
-                                m_albumRenameButton, m_albumDissolveButton, m_albumDeleteButton}) {
+    for (QPushButton *button : {m_albumRenameButton, m_albumDissolveButton, m_albumDeleteButton}) {
         button->setFocusPolicy(Qt::NoFocus);
         tools->addWidget(button);
     }
-    m_favoriteSelectedButton->setVisible(false);
-    m_moveSelectedButton->setVisible(false);
-    m_trashSelectedButton->setVisible(false);
     gridLayout->addLayout(tools);
+
+    auto *selectionRow = new QHBoxLayout();
+    selectionRow->setSpacing(8);
+    m_selectionLabel = new QLabel(gridPage);
+    m_selectionLabel->setObjectName(QStringLiteral("selectionCount"));
+    m_favoriteSelectedButton = new QPushButton(QStringLiteral("Favorite Selected"), gridPage);
+    m_moveSelectedButton = new QPushButton(QStringLiteral("Move to Album..."), gridPage);
+    m_exportSelectedButton = new QPushButton(QStringLiteral("Export Selected..."), gridPage);
+    m_trashSelectedButton = new QPushButton(QStringLiteral("Delete to Trash"), gridPage);
+    m_clearSelectionButton = new QPushButton(QStringLiteral("Clear Selection"), gridPage);
+    m_trashSelectedButton->setProperty("danger", true);
+    m_trashSelectedButton->setToolTip(QStringLiteral("Move selected photos to trash (Delete)"));
+    m_clearSelectionButton->setToolTip(QStringLiteral("Clear selection (Esc)"));
+    selectionRow->addWidget(m_selectionLabel);
+    for (QPushButton *button : {m_favoriteSelectedButton, m_moveSelectedButton,
+                                m_exportSelectedButton, m_trashSelectedButton,
+                                m_clearSelectionButton}) {
+        button->setFocusPolicy(Qt::NoFocus);
+        selectionRow->addWidget(button);
+    }
+    selectionRow->addStretch(1);
+    for (QWidget *widget : {static_cast<QWidget *>(m_selectionLabel),
+                            static_cast<QWidget *>(m_favoriteSelectedButton),
+                            static_cast<QWidget *>(m_moveSelectedButton),
+                            static_cast<QWidget *>(m_exportSelectedButton),
+                            static_cast<QWidget *>(m_trashSelectedButton),
+                            static_cast<QWidget *>(m_clearSelectionButton)}) {
+        widget->setVisible(false);
+    }
+    gridLayout->addLayout(selectionRow);
 
     m_grid = new PhotoGridWidget(gridPage);
     gridLayout->addWidget(m_grid, 1);
@@ -263,14 +345,45 @@ MainWindow::MainWindow(QWidget *parent)
 
     // Page 1: folder albums.
     m_pages->addWidget(makeListPage(
-        central, m_albumList, QStringLiteral("Folder albums. Double-click an album to open it."), {}));
+        central, m_albumList, QStringLiteral("Folder albums. Double-click an album to open it."), {},
+        &m_albumLayoutButton));
     // Page 2: virtual collections.
     m_pages->addWidget(makeListPage(
         central, m_collectionList, QStringLiteral("Collections. Double-click a collection to open it."),
         {{QStringLiteral("New Collection"), [this] { newCollection(); }},
          {QStringLiteral("Rename"), [this] { renameCollection(); }},
          {QStringLiteral("Delete"), [this] { deleteCollection(); }},
-         {QStringLiteral("Open"), [this] { onCollectionActivated(m_collectionList->currentItem()); }}}));
+         {QStringLiteral("Open"), [this] { onCollectionActivated(m_collectionList->currentItem()); }}},
+        &m_collectionLayoutButton));
+    auto attachLayoutMenu = [this](QPushButton *button, bool album) {
+        auto *menu = new QMenu(button);
+        auto *group = new QActionGroup(menu);
+        group->setExclusive(true);
+        QAction *listAction = menu->addAction(QStringLiteral("List"));
+        QAction *gridAction = menu->addAction(QStringLiteral("Grid"));
+        for (QAction *action : {listAction, gridAction}) {
+            action->setCheckable(true);
+            group->addAction(action);
+        }
+        button->setMenu(menu);
+        if (album) {
+            m_albumListAction = listAction;
+            m_albumGridAction = gridAction;
+            connect(listAction, &QAction::triggered, this,
+                    [this] { setAlbumLayout(QStringLiteral("list")); });
+            connect(gridAction, &QAction::triggered, this,
+                    [this] { setAlbumLayout(QStringLiteral("grid")); });
+        } else {
+            m_collectionListAction = listAction;
+            m_collectionGridAction = gridAction;
+            connect(listAction, &QAction::triggered, this,
+                    [this] { setCollectionLayout(QStringLiteral("list")); });
+            connect(gridAction, &QAction::triggered, this,
+                    [this] { setCollectionLayout(QStringLiteral("grid")); });
+        }
+    };
+    attachLayoutMenu(m_albumLayoutButton, true);
+    attachLayoutMenu(m_collectionLayoutButton, false);
     // Page 3: trash.
     m_pages->addWidget(makeListPage(
         central, m_trashList, QStringLiteral("Trash. Restored files go back to their original folder."),
@@ -465,16 +578,36 @@ MainWindow::MainWindow(QWidget *parent)
     report->setShortcut(QKeySequence(QStringLiteral("Ctrl+B")));
     connect(report, &QAction::triggered, this, &MainWindow::writeBackupReport);
 
+    QMenu *albumsMenu = menuBar()->addMenu(QStringLiteral("&Albums"));
+    QMenu *albumLayoutMenu = albumsMenu->addMenu(QStringLiteral("Album &layout"));
+    albumLayoutMenu->addAction(m_albumListAction);
+    albumLayoutMenu->addAction(m_albumGridAction);
+    QMenu *collectionLayoutMenu = albumsMenu->addMenu(QStringLiteral("&Collection layout"));
+    collectionLayoutMenu->addAction(m_collectionListAction);
+    collectionLayoutMenu->addAction(m_collectionGridAction);
+
     connect(m_zoom, &QSlider::valueChanged, this, &MainWindow::applyZoom);
     connect(m_tabs, &QTabBar::currentChanged, this, &MainWindow::onTabChanged);
     connect(m_grid, &PhotoGridWidget::photoActivated, this, &MainWindow::onGridPhotoActivated);
+    connect(m_grid, &PhotoGridWidget::visiblePhotosChanged, this,
+            &MainWindow::onVisiblePhotosChanged);
     connect(m_backButton, &QPushButton::clicked, this, &MainWindow::onBack);
     connect(m_contextAction, &QPushButton::clicked, this, &MainWindow::onContextAction);
     connect(m_searchEdit, &QLineEdit::textChanged, this, &MainWindow::onSearchChanged);
     connect(m_grid, &PhotoGridWidget::selectionChanged, this, &MainWindow::onSelectionChanged);
+    connect(m_selectAllButton, &QPushButton::clicked, this, [this] {
+        if (m_grid)
+            m_grid->selectAll();
+    });
+    connect(m_clearSelectionButton, &QPushButton::clicked, this, [this] {
+        if (m_grid)
+            m_grid->clearSelection();
+    });
     connect(m_favoriteSelectedButton, &QPushButton::clicked, this, &MainWindow::favoriteSelected);
     connect(m_moveSelectedButton, &QPushButton::clicked, this, &MainWindow::moveSelectedToAlbum);
+    connect(m_exportSelectedButton, &QPushButton::clicked, this, &MainWindow::exportSelected);
     connect(m_trashSelectedButton, &QPushButton::clicked, this, &MainWindow::trashSelected);
+    connect(m_grid, &PhotoGridWidget::trashRequested, this, &MainWindow::trashSelected);
     connect(m_albumRenameButton, &QPushButton::clicked, this, &MainWindow::renameAlbum);
     connect(m_albumDissolveButton, &QPushButton::clicked, this, &MainWindow::dissolveAlbum);
     connect(m_albumDeleteButton, &QPushButton::clicked, this, &MainWindow::deleteAlbum);
@@ -487,6 +620,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_model, &LibraryModel::scanningChanged, this, &MainWindow::updateStatus);
     connect(m_driveBanner, &QPushButton::clicked, this, &MainWindow::retryDrive);
     connect(m_mapView, &MapView::photoActivated, this, &MainWindow::onMapPhotoActivated);
+    connect(m_mapView, &MapView::visiblePhotosChanged, this, &MainWindow::onMapVisiblePhotosChanged);
     connect(m_mapRescanButton, &QPushButton::clicked, this, &MainWindow::scanMap);
     connect(Theme::notifier(), &Theme::Notifier::changed, this, [this] { applyThemeToWidgets(); });
 
@@ -496,6 +630,7 @@ MainWindow::MainWindow(QWidget *parent)
     m_driveTimer->start();
 
     applyZoom(m_zoom->value());
+    updateLayoutActions();
     reloadMetadata();
     updateGridHeader();
     updateStatus();
@@ -733,6 +868,7 @@ bool MainWindow::handleShortcut(QKeyEvent *event)
     context.gridVisible = m_pages && m_pages->currentIndex() == 0;
     context.searchActive =
         m_searchEdit && (m_searchEdit->hasFocus() || !m_searchEdit->text().isEmpty());
+    context.selectionActive = m_grid && m_grid->selectedCount() > 0;
     const Shortcuts::Result result =
         Shortcuts::resolve(event->key(), event->modifiers(), context);
     switch (result.action) {
@@ -747,6 +883,19 @@ bool MainWindow::handleShortcut(QKeyEvent *event)
     case Shortcuts::Action::SetZoom:
         if (m_zoom)
             m_zoom->setValue(Shortcuts::zoomLevelAfter(result, m_zoom->value()));
+        return true;
+    case Shortcuts::Action::SelectAll:
+        if (m_grid) {
+            m_grid->selectAll();
+            m_grid->focusGrid();
+        }
+        return true;
+    case Shortcuts::Action::ClearSelection:
+        if (m_grid)
+            m_grid->clearSelection();
+        return true;
+    case Shortcuts::Action::TrashSelected:
+        trashSelected();
         return true;
     case Shortcuts::Action::None:
         break;
@@ -789,6 +938,12 @@ bool MainWindow::allSelectedFavorite() const
 
 void MainWindow::onSelectionChanged()
 {
+    const int count = m_grid ? m_grid->selectedCount() : 0;
+    if (m_selectionLabel) {
+        m_selectionLabel->setText(count == 1
+                                       ? QStringLiteral("1 selected")
+                                       : QStringLiteral("%1 selected").arg(count));
+    }
     m_favoriteSelectedButton->setText(allSelectedFavorite() ? QStringLiteral("Unfavorite Selected")
                                                              : QStringLiteral("Favorite Selected"));
     updateSelectionActions();
@@ -796,11 +951,19 @@ void MainWindow::onSelectionChanged()
 
 void MainWindow::updateSelectionActions()
 {
-    const bool hasSelection = m_grid && !m_grid->selectedPaths().isEmpty();
+    const bool hasSelection = m_grid && m_grid->selectedCount() > 0;
+    if (m_selectionLabel)
+        m_selectionLabel->setVisible(hasSelection);
     m_favoriteSelectedButton->setVisible(hasSelection);
     m_moveSelectedButton->setVisible(hasSelection);
+    m_exportSelectedButton->setVisible(hasSelection);
     m_trashSelectedButton->setVisible(hasSelection);
+    m_clearSelectionButton->setVisible(hasSelection);
     m_contextAction->setVisible(hasSelection);
+    if (m_selectAllButton) {
+        m_selectAllButton->setVisible(m_pages && m_pages->currentIndex() == 0 && m_grid &&
+                                      m_grid->selectedCount() < m_displayed.size());
+    }
 }
 
 void MainWindow::returnToAlbums()
@@ -818,13 +981,19 @@ void MainWindow::showGrid(const QVector<DateSection> &sections)
         m_generation->store(false);
     m_generation = std::make_shared<std::atomic_bool>(true);
     m_thumbPool.clear();
+    m_pendingThumbKeys.clear();
+    m_failedThumbKeys.clear();
     m_displayed.clear();
     for (const DateSection &section : sections)
         m_displayed += section.photos;
-    m_grid->setZoomLevel(m_zoom->value());
-    m_grid->setContent(sections, m_rotations);
+    const auto anchor = m_grid->captureAnchor();
+    m_grid->setContent(sections, m_rotations, anchor, m_zoom->value());
     updateStatus();
-    scheduleThumbnails();
+}
+
+void MainWindow::onVisiblePhotosChanged(const QVector<PhotoItem> &photos)
+{
+    scheduleThumbnails(photos);
 }
 
 void MainWindow::onTabChanged(int index)
@@ -1207,23 +1376,51 @@ void MainWindow::scanDuplicates()
     m_duplicatesRescanButton->setEnabled(false);
 
     const QVector<PhotoItem> photos = m_items;
+    const QString sigKind = QStringLiteral("signature");
+    const QHash<QString, NativeCacheEntry> cached =
+        m_nativeCache.isOpen() ? m_nativeCache.load(sigKind) : QHash<QString, NativeCacheEntry>();
     QPointer<MainWindow> self(this);
-    auto work = [self, generation, photos] {
-        const auto groups = DuplicateFinder::findDuplicates(photos, [self, generation](int scanned, int total) {
-            if (!self || !generation->load())
-                return;
-            QMetaObject::invokeMethod(self, [self, generation, scanned, total] {
-                if (!self || !generation->load() || !self->m_duplicateScanning)
+    auto work = [self, generation, photos, cached, sigKind] {
+        auto sigRows = std::make_shared<QVector<QPair<QString, NativeCacheEntry>>>();
+        auto lookup = [&cached](const PhotoItem &item) -> std::optional<QString> {
+            const auto it = cached.constFind(item.path);
+            if (it == cached.cend() || it->sizeBytes != item.sizeBytes ||
+                it->modifiedAt != item.modifiedAtMs || it->value.isEmpty()) {
+                return std::nullopt;
+            }
+            return it->value;
+        };
+        auto store = [sigRows](const PhotoItem &item, const QString &sig) {
+            NativeCacheEntry entry;
+            entry.sizeBytes = item.sizeBytes;
+            entry.modifiedAt = item.modifiedAtMs;
+            entry.value = sig;
+            sigRows->push_back({item.path, entry});
+        };
+        const auto groups = DuplicateFinder::findDuplicates(
+            photos,
+            [self, generation](int scanned, int total) {
+                if (!self || !generation->load())
                     return;
-                self->m_duplicatesStatus->setText(
-                    QStringLiteral("Comparing %1 / %2 files...").arg(scanned).arg(total));
-            }, Qt::QueuedConnection);
-        });
+                if (scanned != total && scanned > 1 && total > 20 &&
+                    scanned % qMax(1, total / 20) != 0) {
+                    return;
+                }
+                QMetaObject::invokeMethod(self, [self, generation, scanned, total] {
+                    if (!self || !generation->load() || !self->m_duplicateScanning)
+                        return;
+                    self->m_duplicatesStatus->setText(
+                        QStringLiteral("Comparing %1 / %2 files...").arg(scanned).arg(total));
+                }, Qt::QueuedConnection);
+            },
+            lookup, store);
         if (!self || !generation->load())
             return;
-        QMetaObject::invokeMethod(self, [self, generation, groups] {
+        QMetaObject::invokeMethod(self, [self, generation, groups, sigRows, sigKind] {
             if (!self || !generation->load())
                 return;
+            if (self->m_nativeCache.isOpen() && !sigRows->isEmpty())
+                self->m_nativeCache.putMany(sigKind, *sigRows);
             self->m_duplicateScanning = false;
             self->m_duplicateGroups = groups;
             self->m_duplicateSelected.clear();
@@ -1469,29 +1666,184 @@ void MainWindow::writeBackupReport()
     }));
 }
 
+void MainWindow::applyAlbumListLayout()
+{
+    if (!m_albumList)
+        return;
+    const bool grid = m_config.albumLayout == QLatin1String("grid");
+    m_albumList->setViewMode(grid ? QListView::IconMode : QListView::ListMode);
+    m_albumList->setFlow(grid ? QListView::LeftToRight : QListView::TopToBottom);
+    m_albumList->setWrapping(grid);
+    m_albumList->setResizeMode(grid ? QListView::Adjust : QListView::Fixed);
+    m_albumList->setMovement(QListView::Static);
+    m_albumList->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_albumList->setWordWrap(grid);
+    m_albumList->setIconSize(grid ? QSize(160, 120) : QSize());
+    m_albumList->setGridSize(grid ? QSize(196, 194) : QSize());
+    m_albumList->setSpacing(grid ? 8 : 0);
+}
+
+void MainWindow::applyCollectionListLayout()
+{
+    if (!m_collectionList)
+        return;
+    const bool grid = m_config.collectionLayout == QLatin1String("grid");
+    m_collectionList->setViewMode(grid ? QListView::IconMode : QListView::ListMode);
+    m_collectionList->setFlow(grid ? QListView::LeftToRight : QListView::TopToBottom);
+    m_collectionList->setWrapping(grid);
+    m_collectionList->setResizeMode(grid ? QListView::Adjust : QListView::Fixed);
+    m_collectionList->setMovement(QListView::Static);
+    m_collectionList->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_collectionList->setWordWrap(grid);
+    m_collectionList->setIconSize(grid ? QSize(160, 120) : QSize());
+    m_collectionList->setGridSize(grid ? QSize(196, 194) : QSize());
+    m_collectionList->setSpacing(grid ? 8 : 0);
+}
+
+void MainWindow::updateLayoutActions()
+{
+    const bool albumGrid = m_config.albumLayout == QLatin1String("grid");
+    const bool collectionGrid = m_config.collectionLayout == QLatin1String("grid");
+    if (m_albumLayoutButton) {
+        m_albumLayoutButton->setText(QStringLiteral("Layout: %1")
+                                         .arg(albumGrid ? QStringLiteral("Grid")
+                                                        : QStringLiteral("List")));
+    }
+    if (m_collectionLayoutButton) {
+        m_collectionLayoutButton->setText(QStringLiteral("Layout: %1")
+                                              .arg(collectionGrid ? QStringLiteral("Grid")
+                                                                  : QStringLiteral("List")));
+    }
+    const auto check = [](QAction *action, bool checked) {
+        if (!action)
+            return;
+        const QSignalBlocker blocker(action);
+        action->setChecked(checked);
+    };
+    check(m_albumListAction, !albumGrid);
+    check(m_albumGridAction, albumGrid);
+    check(m_collectionListAction, !collectionGrid);
+    check(m_collectionGridAction, collectionGrid);
+}
+
+void MainWindow::setAlbumLayout(const QString &layout)
+{
+    const QString clean = layout == QLatin1String("grid") ? QStringLiteral("grid")
+                                                           : QStringLiteral("list");
+    if (m_config.albumLayout == clean) {
+        updateLayoutActions();
+        return;
+    }
+    if (!m_config.saveAlbumLayout(clean)) {
+        QMessageBox::warning(this, QStringLiteral("PortaGallery"), m_config.lastError);
+        updateLayoutActions();
+        return;
+    }
+    m_diagnostics.log(QStringLiteral("LAYOUT albums=%1").arg(clean));
+    updateLayoutActions();
+    refreshAlbumsList();
+}
+
+void MainWindow::setCollectionLayout(const QString &layout)
+{
+    const QString clean = layout == QLatin1String("grid") ? QStringLiteral("grid")
+                                                           : QStringLiteral("list");
+    if (m_config.collectionLayout == clean) {
+        updateLayoutActions();
+        return;
+    }
+    if (!m_config.saveCollectionLayout(clean)) {
+        QMessageBox::warning(this, QStringLiteral("PortaGallery"), m_config.lastError);
+        updateLayoutActions();
+        return;
+    }
+    m_diagnostics.log(QStringLiteral("LAYOUT collections=%1").arg(clean));
+    updateLayoutActions();
+    refreshCollectionsList();
+}
+
 void MainWindow::refreshAlbumsList()
 {
+    applyAlbumListLayout();
+    const bool grid = m_config.albumLayout == QLatin1String("grid");
+    const quint64 token = ++m_albumIconToken;
     m_albumList->clear();
     const QVector<Album> albums = Organize::buildAlbums(m_items);
     for (const Album &album : albums) {
+        const QString count = photoCountLabel(album.photoCount);
         auto *item = new QListWidgetItem(
-            QStringLiteral("%1  (%2)").arg(album.name, photoCountLabel(album.photoCount)));
+            grid ? QStringLiteral("%1\n%2").arg(album.name, count)
+                 : QStringLiteral("%1  (%2)").arg(album.name, count));
         item->setData(Qt::UserRole, album.path);
+        item->setToolTip(QStringLiteral("%1 · %2").arg(album.name, count));
+        if (grid)
+            item->setIcon(placeholderCoverIcon(QStringLiteral("▤")));
         m_albumList->addItem(item);
+    }
+    if (!grid)
+        return;
+    QSet<QString> coverPaths;
+    for (const Album &album : albums) {
+        if (!album.coverPhotoPath.isEmpty())
+            coverPaths.insert(album.coverPhotoPath);
+    }
+    if (coverPaths.isEmpty())
+        return;
+    QHash<QString, PhotoItem> covers;
+    for (const PhotoItem &photo : m_items) {
+        if (coverPaths.contains(photo.path))
+            covers.insert(photo.path, photo);
+    }
+    auto cache = std::make_shared<ThumbnailCache>(AppPaths::thumbnailsDir());
+    QPointer<MainWindow> self(this);
+    for (const Album &album : albums) {
+        const auto it = covers.constFind(album.coverPhotoPath);
+        if (it == covers.cend())
+            continue;
+        const PhotoItem cover = it.value();
+        const QString albumPath = album.path;
+        const double trustedRatio = trustedRatioFor(cover);
+        m_thumbPool.start(new LambdaRunnable([self, token, albumPath, cover, trustedRatio, cache] {
+            const QString target = ThumbnailKey::targetPath(AppPaths::thumbnailsDir(), cover);
+            const QString path = QFileInfo::exists(target) ? target : cache->get(cover, trustedRatio);
+            QImage image;
+            if (!path.isEmpty())
+                image = QImage(path);
+            if (image.isNull())
+                return;
+            QMetaObject::invokeMethod(self, [self, token, albumPath, image] {
+                if (!self || token != self->m_albumIconToken)
+                    return;
+                for (int i = 0; i < self->m_albumList->count(); i++) {
+                    QListWidgetItem *item = self->m_albumList->item(i);
+                    if (item && item->data(Qt::UserRole).toString() == albumPath) {
+                        item->setIcon(coverIconFromImage(image));
+                        break;
+                    }
+                }
+            }, Qt::QueuedConnection);
+        }));
     }
 }
 
 void MainWindow::refreshCollectionsList()
 {
+    applyCollectionListLayout();
+    const bool grid = m_config.collectionLayout == QLatin1String("grid");
     m_collectionList->clear();
     if (!m_db.isOpen())
         return;
     const QMap<qint64, int> counts = m_db.virtualAlbumCounts();
     for (const VirtualAlbum &album : m_db.virtualAlbums()) {
+        const QString count = photoCountLabel(counts.value(album.id));
         auto *item = new QListWidgetItem(
-            QStringLiteral("%1  (%2)").arg(album.name, photoCountLabel(counts.value(album.id))));
+            grid ? QStringLiteral("%1\n%2").arg(album.name, count)
+                 : QStringLiteral("%1  (%2)").arg(album.name, count));
         item->setData(Qt::UserRole, album.id);
         item->setData(Qt::UserRole + 1, album.name);
+        item->setToolTip(QStringLiteral("%1 · %2").arg(album.name, count));
+        if (grid)
+            item->setIcon(placeholderCoverIcon(QStringLiteral("▣")));
         m_collectionList->addItem(item);
     }
 }
@@ -1615,34 +1967,83 @@ void MainWindow::emptyTrash()
     rescan();
 }
 
-void MainWindow::scheduleThumbnails()
+void MainWindow::scheduleThumbnails(const QVector<PhotoItem> &photos)
 {
-    auto generation = m_generation;
-    if (!generation || m_displayed.isEmpty())
+    const auto generation = m_generation;
+    if (!generation || !generation->load() || photos.isEmpty() || !m_grid)
         return;
-    const QString cacheDir = AppPaths::thumbnailsDir();
-    ThumbnailCache cache(cacheDir);
+    auto cache = std::make_shared<ThumbnailCache>(AppPaths::thumbnailsDir());
     QPointer<MainWindow> self(this);
-
-    for (int i = 0; i < m_displayed.size(); i++) {
-        const PhotoItem item = m_displayed[i];
-        auto work = [self, generation, item, cache] {
+    for (const PhotoItem &item : photos) {
+        const QString key = ThumbnailKey::key(item.path, item.sizeBytes, item.modifiedAtMs);
+        if (m_pendingThumbKeys.contains(key) || m_failedThumbKeys.contains(key))
+            continue;
+        if (!m_grid->needsThumbnail(item))
+            continue;
+        m_pendingThumbKeys.insert(key);
+        const double trustedRatio = trustedRatioFor(item);
+        auto work = [self, generation, item, key, trustedRatio, cache] {
+            QString path;
+            if (generation->load())
+                path = cache->get(item, trustedRatio);
+            QImage image;
+            if (!path.isEmpty() && generation->load())
+                image = QImage(path);
             if (!generation->load())
                 return;
-            const QString path = cache.get(item);
-            if (path.isEmpty() || !generation->load())
-                return;
-            const QImage image(path);
-            if (image.isNull() || !self)
-                return;
-            QMetaObject::invokeMethod(self, [self, generation, item, image] {
+            QMetaObject::invokeMethod(self, [self, generation, item, key, image] {
                 if (!self || !generation->load())
                     return;
-                self->m_grid->setThumbnail(item.path, QPixmap::fromImage(image));
+                self->m_pendingThumbKeys.remove(key);
+                if (image.isNull()) {
+                    self->m_failedThumbKeys.insert(key);
+                    self->m_grid->markThumbnailFailed(item);
+                    return;
+                }
+                self->m_grid->setThumbnail(item, QPixmap::fromImage(image));
             }, Qt::QueuedConnection);
         };
         m_thumbPool.start(new LambdaRunnable(work));
     }
+}
+
+void MainWindow::scheduleMapThumbnails(const QVector<PhotoItem> &photos)
+{
+    if (photos.isEmpty() || !m_mapView)
+        return;
+    auto cache = std::make_shared<ThumbnailCache>(AppPaths::thumbnailsDir());
+    QPointer<MainWindow> self(this);
+    for (const PhotoItem &item : photos) {
+        const QString key = ThumbnailKey::key(item.path, item.sizeBytes, item.modifiedAtMs);
+        if (m_mapPendingThumbKeys.contains(key) || m_mapFailedThumbKeys.contains(key))
+            continue;
+        if (!m_mapView->needsThumbnail(item))
+            continue;
+        m_mapPendingThumbKeys.insert(key);
+        const double trustedRatio = trustedRatioFor(item);
+        m_thumbPool.start(new LambdaRunnable([self, item, key, trustedRatio, cache] {
+            const QString path = cache->get(item, trustedRatio);
+            QImage image;
+            if (!path.isEmpty())
+                image = QImage(path);
+            QMetaObject::invokeMethod(self, [self, item, key, image] {
+                if (!self)
+                    return;
+                self->m_mapPendingThumbKeys.remove(key);
+                if (image.isNull()) {
+                    self->m_mapFailedThumbKeys.insert(key);
+                    self->m_mapView->markThumbnailFailed(item);
+                    return;
+                }
+                self->m_mapView->setThumbnail(item, QPixmap::fromImage(image));
+            }, Qt::QueuedConnection);
+        }));
+    }
+}
+
+void MainWindow::onMapVisiblePhotosChanged(const QVector<PhotoItem> &photos)
+{
+    scheduleMapThumbnails(photos);
 }
 
 void MainWindow::applyZoom(int level)
@@ -1790,6 +2191,9 @@ void MainWindow::rebuildThumbnails()
             removed++;
     }
     m_diagnostics.log(QStringLiteral("THUMBNAILS cleared=%1").arg(removed));
+    m_grid->clearThumbnailState();
+    m_pendingThumbKeys.clear();
+    m_failedThumbKeys.clear();
     refreshGrid();
     refreshSettings();
     m_status->setText(removed == 1 ? QStringLiteral("Cleared 1 cached preview")
@@ -1822,6 +2226,8 @@ void MainWindow::scanMap()
         m_mapGeneration->store(false);
     m_mapGeneration = std::make_shared<std::atomic_bool>(true);
     auto generation = m_mapGeneration;
+    m_mapPendingThumbKeys.clear();
+    m_mapFailedThumbKeys.clear();
     m_mapView->setPoints({});
     m_mapView->setVisible(false);
     m_mapEmpty->setVisible(false);
@@ -1833,19 +2239,49 @@ void MainWindow::scanMap()
         if (!item.isVideo && Gps::isCandidate(item.path))
             candidates.push_back(item);
     }
+    const QString gpsKind = QStringLiteral("gps");
+    const QHash<QString, NativeCacheEntry> cached =
+        m_nativeCache.isOpen() ? m_nativeCache.load(gpsKind) : QHash<QString, NativeCacheEntry>();
     QPointer<MainWindow> self(this);
-    m_workPool.start(new LambdaRunnable([self, generation, candidates] {
+    m_workPool.start(new LambdaRunnable([self, generation, candidates, cached, gpsKind] {
         QVector<MapPhoto> points;
+        auto store = std::make_shared<QVector<QPair<QString, NativeCacheEntry>>>();
+        const int total = int(candidates.size());
+        const int step = qMax(1, total / 20);
+        int scanned = 0;
         for (const PhotoItem &item : candidates) {
             if (!generation->load())
                 return;
-            const auto geo = Gps::read(item.path);
+            std::optional<GeoPoint> geo;
+            const auto it = cached.constFind(item.path);
+            if (it != cached.cend() && it->sizeBytes == item.sizeBytes &&
+                it->modifiedAt == item.modifiedAtMs) {
+                geo = Gps::decode(it->value);
+            } else {
+                geo = Gps::read(item.path);
+                NativeCacheEntry entry;
+                entry.sizeBytes = item.sizeBytes;
+                entry.modifiedAt = item.modifiedAtMs;
+                entry.value = Gps::encode(geo);
+                store->push_back({item.path, entry});
+            }
             if (geo)
                 points.push_back({item, geo->lat, geo->lon});
+            scanned++;
+            if (scanned < total && scanned % step == 0) {
+                QMetaObject::invokeMethod(self, [self, generation, scanned, total] {
+                    if (!self || !generation->load() || self->m_mapRescanButton->isEnabled())
+                        return;
+                    self->m_mapStatus->setText(
+                        QStringLiteral("Scanning photos for location... %1 / %2").arg(scanned).arg(total));
+                }, Qt::QueuedConnection);
+            }
         }
-        QMetaObject::invokeMethod(self, [self, generation, points] {
+        QMetaObject::invokeMethod(self, [self, generation, points, store, gpsKind] {
             if (!self || !generation->load())
                 return;
+            if (self->m_nativeCache.isOpen() && !store->isEmpty())
+                self->m_nativeCache.putMany(gpsKind, *store);
             self->m_mapRescanButton->setEnabled(true);
             self->m_mapView->setPoints(points);
             self->m_mapView->setVisible(!points.isEmpty());

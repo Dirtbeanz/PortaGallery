@@ -29,9 +29,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -143,9 +140,12 @@ internal object GridTestTags {
     const val NEW_COLLECTION = "new-collection"
     const val ALBUM_ACTIONS = "album-actions"
     const val COLLECTION_ACTIONS = "collection-actions"
+    const val ALBUM_LAYOUT = "album-layout"
     const val SELECT = "select-mode"
     const val SELECTION_BAR = "selection-bar"
-    const val BULK_CLEAR = "bulk-clear"
+    const val SELECTION_COUNT = "selection-count"
+    const val SELECTION_CANCEL = "selection-cancel"
+    const val BULK_SELECT_ALL = "bulk-select-all"
     const val BULK_FAVORITE = "bulk-favorite"
     const val BULK_COLLECTION = "bulk-collection"
     const val BULK_REMOVE = "bulk-remove"
@@ -179,6 +179,10 @@ data class GalleryActions(
     val onToggleSelectionMode: () -> Unit = {},
     val onToggleSelected: (PhotoItem) -> Unit = {},
     val onClearSelection: () -> Unit = {},
+    val onSelectAll: () -> Unit = {},
+    val onDeselectAll: () -> Unit = {},
+    val onSetAlbumLayout: (String) -> Unit = {},
+    val onSetCollectionLayout: (String) -> Unit = {},
     val onBulkFavorite: (Boolean) -> Unit = {},
     val onBulkAddToCollection: (Long) -> Unit = {},
     val onBulkCreateCollection: (String) -> Unit = {},
@@ -444,7 +448,9 @@ fun GalleryScreen(viewModel: GalleryViewModel = viewModel()) {
                 onBack = { screen = "gallery" },
                 onRescan = viewModel::loadMapPoints,
                 onPhotoClick = viewModel::openViewer,
+                onVisiblePhotos = viewModel::onVisiblePhotos,
             ),
+            thumbnails = thumbnails,
         )
         else -> GalleryContent(
             state = state,
@@ -463,6 +469,10 @@ fun GalleryScreen(viewModel: GalleryViewModel = viewModel()) {
                 onToggleSelectionMode = viewModel::toggleSelectionMode,
                 onToggleSelected = { viewModel.toggleSelected(it.path) },
                 onClearSelection = viewModel::clearSelection,
+                onSelectAll = viewModel::selectAll,
+                onDeselectAll = viewModel::deselectAll,
+                onSetAlbumLayout = viewModel::setAlbumLayout,
+                onSetCollectionLayout = viewModel::setCollectionLayout,
                 onBulkFavorite = viewModel::setFavoritesSelected,
                 onBulkAddToCollection = viewModel::addSelectedToCollection,
                 onBulkCreateCollection = viewModel::createSelectedCollection,
@@ -540,6 +550,16 @@ internal fun GalleryContent(
     val isDetail = albumPath != null || collectionId != null
     val hasGrid = state.tab == GalleryTab.PHOTOS || state.tab == GalleryTab.FAVORITES || isDetail
     val allFavorite = state.selectedPaths.isNotEmpty() && state.selectedPaths.all { it in state.favoritePaths }
+    val allSelected = state.selectedPaths.isNotEmpty() &&
+        state.sections.all { section -> section.photos.all { it.path in state.selectedPaths } }
+    val albumCoverPaths = remember(state.albums) {
+        state.albums.mapTo(HashSet()) { it.coverPhotoPath }
+    }
+    LaunchedEffect(isAlbumsRoot, albumCoverPaths, state.tab) {
+        if (isAlbumsRoot) {
+            actions.onVisiblePhotos(state.photos.filter { it.path in albumCoverPaths })
+        }
+    }
 
     Scaffold(
         modifier = modifier,
@@ -563,6 +583,11 @@ internal fun GalleryContent(
                 },
                 title = {
                     when {
+                        state.selectionMode -> Text(
+                            text = if (state.selectedPaths.size == 1) "1 selected"
+                            else "${state.selectedPaths.size} selected",
+                            modifier = Modifier.testTag(GridTestTags.SELECTION_COUNT),
+                        )
                         albumPath != null -> Text(AlbumBuilder.title(albumPath))
                         collectionName != null -> Text(collectionName)
                         state.tab == GalleryTab.PHOTOS && searchOpen && !state.selectionMode -> TextField(
@@ -577,7 +602,14 @@ internal fun GalleryContent(
                     }
                 },
                 actions = {
-                    if (!state.selectionMode) {
+                    if (state.selectionMode) {
+                        CompactAction(
+                            text = "Cancel",
+                            tag = GridTestTags.SELECTION_CANCEL,
+                            fontSize = 13,
+                            onClick = actions.onClearSelection,
+                        )
+                    } else {
                         if (state.tab == GalleryTab.PHOTOS) {
                             CompactAction(
                                 text = if (searchOpen) "Close" else "Search",
@@ -594,6 +626,18 @@ internal fun GalleryContent(
                             )
                         }
                         if (isAlbumsRoot) {
+                            if (state.albums.isNotEmpty() || state.virtualAlbums.isNotEmpty()) {
+                                ActionMenu(
+                                    tag = GridTestTags.ALBUM_LAYOUT,
+                                    text = "Layout",
+                                    items = listOf(
+                                        "Albums: List" to { actions.onSetAlbumLayout("list") },
+                                        "Albums: Grid" to { actions.onSetAlbumLayout("grid") },
+                                        "Collections: List" to { actions.onSetCollectionLayout("list") },
+                                        "Collections: Grid" to { actions.onSetCollectionLayout("grid") },
+                                    ),
+                                )
+                            }
                             CompactAction(
                                 text = "New collection",
                                 tag = GridTestTags.NEW_COLLECTION,
@@ -691,7 +735,9 @@ internal fun GalleryContent(
                 SelectionBar(
                     state = state,
                     allFavorite = allFavorite,
-                    onClear = actions.onClearSelection,
+                    allSelected = allSelected,
+                    onSelectAll = actions.onSelectAll,
+                    onDeselectAll = actions.onDeselectAll,
                     onFavorite = { actions.onBulkFavorite(!allFavorite) },
                     onCollection = { collectionChooser = true },
                     onRemove = actions.onBulkRemoveFromCollection,
@@ -765,6 +811,8 @@ internal fun GalleryContent(
                     isAlbumsRoot -> AlbumsAndCollections(
                         albums = state.albums,
                         collections = state.virtualAlbums,
+                        albumLayout = state.albumLayout,
+                        collectionLayout = state.collectionLayout,
                         thumbnails = thumbnails,
                         onAlbumClick = actions.onAlbumClick,
                         onCollectionClick = actions.onOpenCollection,
@@ -952,10 +1000,10 @@ private fun CompactAction(
 }
 
 @Composable
-private fun ActionMenu(tag: String, items: List<Pair<String, () -> Unit>>) {
+private fun ActionMenu(tag: String, items: List<Pair<String, () -> Unit>>, text: String = "⋮") {
     var open by remember { mutableStateOf(false) }
     Box {
-        CompactAction(text = "⋮", tag = tag, fontSize = 18, onClick = { open = true })
+        CompactAction(text = text, tag = tag, fontSize = if (text == "⋮") 18 else 13, onClick = { open = true })
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             for ((label, action) in items) {
                 DropdownMenuItem(
@@ -975,7 +1023,9 @@ private fun ActionMenu(tag: String, items: List<Pair<String, () -> Unit>>) {
 private fun SelectionBar(
     state: GalleryUiState,
     allFavorite: Boolean,
-    onClear: () -> Unit,
+    allSelected: Boolean,
+    onSelectAll: () -> Unit,
+    onDeselectAll: () -> Unit,
     onFavorite: () -> Unit,
     onCollection: () -> Unit,
     onRemove: () -> Unit,
@@ -984,6 +1034,7 @@ private fun SelectionBar(
     onDownload: () -> Unit,
     onTrash: () -> Unit,
 ) {
+    val hasSelection = state.selectedPaths.isNotEmpty()
     Surface(
         modifier = Modifier.fillMaxWidth().testTag(GridTestTags.SELECTION_BAR),
         color = MaterialTheme.colorScheme.surface,
@@ -994,30 +1045,61 @@ private fun SelectionBar(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.Center,
         ) {
-            TextButton(onClick = onClear, modifier = Modifier.testTag(GridTestTags.BULK_CLEAR)) {
-                Text("✕ ${state.selectedPaths.size}")
+            TextButton(
+                onClick = { if (allSelected) onDeselectAll() else onSelectAll() },
+                modifier = Modifier.testTag(GridTestTags.BULK_SELECT_ALL),
+            ) {
+                Text(if (allSelected) "Deselect all" else "Select all", fontSize = 12.sp)
             }
             if (state.collectionId != null) {
-                TextButton(onClick = onRemove, modifier = Modifier.testTag(GridTestTags.BULK_REMOVE)) {
+                TextButton(
+                    enabled = hasSelection,
+                    onClick = onRemove,
+                    modifier = Modifier.testTag(GridTestTags.BULK_REMOVE),
+                ) {
                     Text("Remove", fontSize = 12.sp)
                 }
             }
-            TextButton(onClick = onFavorite, modifier = Modifier.testTag(GridTestTags.BULK_FAVORITE)) {
+            TextButton(
+                enabled = hasSelection,
+                onClick = onFavorite,
+                modifier = Modifier.testTag(GridTestTags.BULK_FAVORITE),
+            ) {
                 Text(if (allFavorite) "♥" else "♡", fontSize = 18.sp)
             }
-            TextButton(onClick = onCollection, modifier = Modifier.testTag(GridTestTags.BULK_COLLECTION)) {
+            TextButton(
+                enabled = hasSelection,
+                onClick = onCollection,
+                modifier = Modifier.testTag(GridTestTags.BULK_COLLECTION),
+            ) {
                 Text("Collection", fontSize = 12.sp)
             }
-            TextButton(onClick = onAlbum, modifier = Modifier.testTag(GridTestTags.BULK_ALBUM)) {
+            TextButton(
+                enabled = hasSelection,
+                onClick = onAlbum,
+                modifier = Modifier.testTag(GridTestTags.BULK_ALBUM),
+            ) {
                 Text("Album", fontSize = 12.sp)
             }
-            TextButton(onClick = onShare, modifier = Modifier.testTag(GridTestTags.BULK_SHARE)) {
+            TextButton(
+                enabled = hasSelection,
+                onClick = onShare,
+                modifier = Modifier.testTag(GridTestTags.BULK_SHARE),
+            ) {
                 Text("Share", fontSize = 12.sp)
             }
-            TextButton(onClick = onDownload, modifier = Modifier.testTag(GridTestTags.BULK_DOWNLOAD)) {
+            TextButton(
+                enabled = hasSelection,
+                onClick = onDownload,
+                modifier = Modifier.testTag(GridTestTags.BULK_DOWNLOAD),
+            ) {
                 Text("Save", fontSize = 12.sp)
             }
-            TextButton(onClick = onTrash, modifier = Modifier.testTag(GridTestTags.BULK_TRASH)) {
+            TextButton(
+                enabled = hasSelection,
+                onClick = onTrash,
+                modifier = Modifier.testTag(GridTestTags.BULK_TRASH),
+            ) {
                 Text("Trash", fontSize = 12.sp)
             }
         }
@@ -1089,10 +1171,18 @@ private fun SectionLabel(text: String) {
     )
 }
 
+private fun albumCountLabel(count: Int): String = when (count) {
+    0 -> "Empty"
+    1 -> "1 photo"
+    else -> "$count photos"
+}
+
 @Composable
 private fun AlbumsAndCollections(
     albums: List<Album>,
     collections: List<VirtualAlbum>,
+    albumLayout: String,
+    collectionLayout: String,
     thumbnails: Map<String, File>,
     onAlbumClick: (String) -> Unit,
     onCollectionClick: (Long, String) -> Unit,
@@ -1103,32 +1193,178 @@ private fun AlbumsAndCollections(
         }
         return
     }
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 140.dp),
-        modifier = Modifier.fillMaxSize().testTag(GridTestTags.ALBUM_GRID),
-        contentPadding = PaddingValues(12.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        if (collections.isNotEmpty()) {
-            item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel("Collections") }
-            items(collections, key = { "c:${it.id}" }) { collection ->
-                CollectionCard(collection, onClick = { onCollectionClick(collection.id, collection.name) })
+    BoxWithConstraints(Modifier.fillMaxSize().testTag(GridTestTags.ALBUM_GRID)) {
+        val columns = (maxWidth.value / 150f).toInt().coerceAtLeast(2)
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (collections.isNotEmpty()) {
+                item(key = "header-collections") { SectionLabel("Collections") }
+                if (collectionLayout == "list") {
+                    items(collections, key = { "c:${it.id}" }) { collection ->
+                        CollectionRow(collection, onClick = { onCollectionClick(collection.id, collection.name) })
+                    }
+                } else {
+                    items(collections.chunked(columns), key = { "cr:${it.first().id}" }) { row ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            for (collection in row) {
+                                CollectionCard(
+                                    collection = collection,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { onCollectionClick(collection.id, collection.name) },
+                                )
+                            }
+                            repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                }
             }
-        }
-        if (albums.isNotEmpty()) {
-            item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel("Folders") }
-            items(albums, key = { "a:${it.path}" }) { album ->
-                AlbumCard(album, thumbnails[album.coverPhotoPath], onClick = { onAlbumClick(album.path) })
+            if (albums.isNotEmpty()) {
+                item(key = "header-albums") { SectionLabel("Folders") }
+                if (albumLayout == "list") {
+                    items(albums, key = { "a:${it.path}" }) { album ->
+                        AlbumRow(album, thumbnails[album.coverPhotoPath], onClick = { onAlbumClick(album.path) })
+                    }
+                } else {
+                    items(albums.chunked(columns), key = { "ar:${it.first().path}" }) { row ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            for (album in row) {
+                                AlbumCard(
+                                    album = album,
+                                    coverThumbnail = thumbnails[album.coverPhotoPath],
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { onAlbumClick(album.path) },
+                                )
+                            }
+                            repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun CollectionCard(collection: VirtualAlbum, onClick: () -> Unit) {
+private fun AlbumCover(album: Album, coverThumbnail: File?, modifier: Modifier = Modifier) {
     Box(
+        modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (coverThumbnail != null) {
+            val bitmap by produceState<ImageBitmap?>(initialValue = null, coverThumbnail.path) {
+                value = withContext(Dispatchers.IO) {
+                    try {
+                        BitmapFactory.decodeFile(coverThumbnail.path)?.asImageBitmap()
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+            }
+            val image = bitmap
+            if (image != null) {
+                Image(
+                    bitmap = image,
+                    contentDescription = album.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Text(
+                    text = "▤",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                    fontSize = 24.sp,
+                )
+            }
+        } else {
+            Text(
+                text = "▤",
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                fontSize = 24.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CollectionRow(collection: VirtualAlbum, onClick: () -> Unit) {
+    Row(
         modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.secondaryContainer)
+            .clickable(onClick = onClick)
+            .padding(10.dp)
+            .testTag(GridTestTags.COLLECTION_CARD),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.5f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("▣", color = MaterialTheme.colorScheme.onSecondaryContainer, fontSize = 22.sp)
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = collection.name,
+            modifier = Modifier.weight(1f),
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 14.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = "${collection.count}",
+            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f),
+            fontSize = 12.sp,
+        )
+    }
+}
+
+@Composable
+private fun AlbumRow(album: Album, coverThumbnail: File?, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(8.dp)
+            .testTag(GridTestTags.ALBUM_CARD),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AlbumCover(album, coverThumbnail, Modifier.size(56.dp).clip(RoundedCornerShape(8.dp)))
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = AlbumBuilder.title(album.path),
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = albumCountLabel(album.photoCount),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 11.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CollectionCard(
+    collection: VirtualAlbum,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = modifier
             .aspectRatio(1.4f)
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.secondaryContainer)
@@ -1164,9 +1400,14 @@ private fun CollectionCard(collection: VirtualAlbum, onClick: () -> Unit) {
 }
 
 @Composable
-private fun AlbumCard(album: Album, coverThumbnail: File?, onClick: () -> Unit) {
+private fun AlbumCard(
+    album: Album,
+    coverThumbnail: File?,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .aspectRatio(0.85f)
             .clip(RoundedCornerShape(14.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
@@ -1174,33 +1415,7 @@ private fun AlbumCard(album: Album, coverThumbnail: File?, onClick: () -> Unit) 
             .clickable(onClick = onClick)
             .testTag(GridTestTags.ALBUM_CARD),
     ) {
-        if (coverThumbnail != null) {
-            val bitmap by produceState<ImageBitmap?>(initialValue = null, coverThumbnail.path) {
-                value = withContext(Dispatchers.IO) {
-                    try {
-                        BitmapFactory.decodeFile(coverThumbnail.path)?.asImageBitmap()
-                    } catch (_: Exception) {
-                        null
-                    }
-                }
-            }
-            val image = bitmap
-            if (image != null) {
-                Image(
-                    bitmap = image,
-                    contentDescription = album.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-        } else {
-            Text(
-                text = "▤",
-                modifier = Modifier.align(Alignment.Center),
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                fontSize = 40.sp,
-            )
-        }
+        AlbumCover(album, coverThumbnail, Modifier.fillMaxSize())
         Column(
             modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth()
                 .background(Color(0x99000000)).padding(8.dp),
@@ -1214,11 +1429,7 @@ private fun AlbumCard(album: Album, coverThumbnail: File?, onClick: () -> Unit) 
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = when (album.photoCount) {
-                    0 -> "Empty"
-                    1 -> "1 photo"
-                    else -> "${album.photoCount} photos"
-                },
+                text = albumCountLabel(album.photoCount),
                 color = Color.White.copy(alpha = 0.7f),
                 fontSize = 11.sp,
             )

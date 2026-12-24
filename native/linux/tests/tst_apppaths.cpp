@@ -24,6 +24,7 @@ void TestAppPaths::usesXdgDataHome()
     QCOMPARE(AppPaths::configFile(), QDir(expected).filePath("config.json"));
     QCOMPARE(AppPaths::databaseFile(), QDir(expected).filePath("photo_gallery.db"));
     QCOMPARE(AppPaths::thumbnailsDir(), QDir(expected).filePath("thumbnails"));
+    QCOMPARE(AppPaths::nativeCacheFile(), QDir(expected).filePath("native_cache.db"));
 
     if (oldXdg.isEmpty()) {
         qunsetenv("XDG_DATA_HOME");
@@ -38,6 +39,7 @@ void TestAppPaths::constantsMatchSharedSpec()
     QCOMPARE(QString::fromLatin1(AppPaths::ConfigFile), QStringLiteral("config.json"));
     QCOMPARE(QString::fromLatin1(AppPaths::DatabaseFile), QStringLiteral("photo_gallery.db"));
     QCOMPARE(QString::fromLatin1(AppPaths::ThumbnailsDir), QStringLiteral("thumbnails"));
+    QCOMPARE(QString::fromLatin1(AppPaths::NativeCacheFile), QStringLiteral("native_cache.db"));
     QCOMPARE(AppPaths::SchemaVersion, 9);
 }
 

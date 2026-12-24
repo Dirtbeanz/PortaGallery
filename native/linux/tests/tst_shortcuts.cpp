@@ -9,6 +9,7 @@ private slots:
     void resolvesSearchAndEscape();
     void resolvesZoomInAndOut();
     void resolvesZoomLevelDigits();
+    void resolvesSelectionShortcuts();
     void ignoresUnrelatedKeys();
     void zoomLevelAfterClamps();
 };
@@ -91,7 +92,7 @@ void TestShortcuts::resolvesZoomInAndOut()
 void TestShortcuts::resolvesZoomLevelDigits()
 {
     const Shortcuts::Context grid = gridContext();
-    for (int digit = 1; digit <= 4; digit++) {
+    for (int digit = 1; digit <= 5; digit++) {
         const Shortcuts::Result result =
             Shortcuts::resolve(Qt::Key_1 + digit - 1, Qt::NoModifier, grid);
         QCOMPARE(result.action, Shortcuts::Action::SetZoom);
@@ -119,7 +120,48 @@ void TestShortcuts::resolvesZoomLevelDigits()
              Shortcuts::Action::None);
     QCOMPARE(Shortcuts::resolve(Qt::Key_0, Qt::NoModifier, grid).action,
              Shortcuts::Action::None);
-    QCOMPARE(Shortcuts::resolve(Qt::Key_5, Qt::NoModifier, grid).action,
+    QCOMPARE(Shortcuts::resolve(Qt::Key_6, Qt::NoModifier, grid).action,
+             Shortcuts::Action::None);
+}
+
+void TestShortcuts::resolvesSelectionShortcuts()
+{
+    const Shortcuts::Context grid = gridContext();
+    QCOMPARE(Shortcuts::resolve(Qt::Key_A, Qt::ControlModifier, grid).action,
+             Shortcuts::Action::SelectAll);
+    QCOMPARE(Shortcuts::resolve(Qt::Key_A, Qt::ControlModifier | Qt::ShiftModifier, grid).action,
+             Shortcuts::Action::None);
+
+    Shortcuts::Context typing = grid;
+    typing.textInputFocused = true;
+    QCOMPARE(Shortcuts::resolve(Qt::Key_A, Qt::ControlModifier, typing).action,
+             Shortcuts::Action::None);
+
+    Shortcuts::Context selected = grid;
+    selected.selectionActive = true;
+    QCOMPARE(Shortcuts::resolve(Qt::Key_Escape, Qt::NoModifier, selected).action,
+             Shortcuts::Action::ClearSelection);
+    QCOMPARE(Shortcuts::resolve(Qt::Key_Delete, Qt::NoModifier, selected).action,
+             Shortcuts::Action::TrashSelected);
+
+    Shortcuts::Context searching = selected;
+    searching.searchActive = true;
+    QCOMPARE(Shortcuts::resolve(Qt::Key_Escape, Qt::NoModifier, searching).action,
+             Shortcuts::Action::CloseSearch);
+
+    Shortcuts::Context noSelection = grid;
+    QCOMPARE(Shortcuts::resolve(Qt::Key_Escape, Qt::NoModifier, noSelection).action,
+             Shortcuts::Action::None);
+    QCOMPARE(Shortcuts::resolve(Qt::Key_Delete, Qt::NoModifier, noSelection).action,
+             Shortcuts::Action::None);
+
+    Shortcuts::Context hidden = selected;
+    hidden.gridVisible = false;
+    QCOMPARE(Shortcuts::resolve(Qt::Key_Escape, Qt::NoModifier, hidden).action,
+             Shortcuts::Action::None);
+    QCOMPARE(Shortcuts::resolve(Qt::Key_Delete, Qt::NoModifier, hidden).action,
+             Shortcuts::Action::None);
+    QCOMPARE(Shortcuts::resolve(Qt::Key_A, Qt::ControlModifier, hidden).action,
              Shortcuts::Action::None);
 }
 
@@ -142,16 +184,20 @@ void TestShortcuts::ignoresUnrelatedKeys()
 void TestShortcuts::zoomLevelAfterClamps()
 {
     QCOMPARE(Shortcuts::zoomLevelAfter({Shortcuts::Action::ZoomIn, 0}, 0), 1);
-    QCOMPARE(Shortcuts::zoomLevelAfter({Shortcuts::Action::ZoomIn, 0}, 3), 3);
+    QCOMPARE(Shortcuts::zoomLevelAfter({Shortcuts::Action::ZoomIn, 0}, 3), 4);
+    QCOMPARE(Shortcuts::zoomLevelAfter({Shortcuts::Action::ZoomIn, 0}, 4), 4);
     QCOMPARE(Shortcuts::zoomLevelAfter({Shortcuts::Action::ZoomOut, 0}, 1), 0);
     QCOMPARE(Shortcuts::zoomLevelAfter({Shortcuts::Action::ZoomOut, 0}, 0), 0);
     QCOMPARE(Shortcuts::zoomLevelAfter({Shortcuts::Action::SetZoom, 2}, 0), 2);
-    QCOMPARE(Shortcuts::zoomLevelAfter({Shortcuts::Action::SetZoom, 9}, 0), 3);
+    QCOMPARE(Shortcuts::zoomLevelAfter({Shortcuts::Action::SetZoom, 9}, 0), 4);
     QCOMPARE(Shortcuts::zoomLevelAfter({Shortcuts::Action::SetZoom, -1}, 2), 0);
     QCOMPARE(Shortcuts::zoomLevelAfter({Shortcuts::Action::None, 0}, 2), 2);
     QCOMPARE(Shortcuts::zoomLevelAfter({Shortcuts::Action::FocusSearch, 0}, 2), 2);
     QCOMPARE(Shortcuts::zoomLevelAfter({Shortcuts::Action::CloseSearch, 0}, 2), 2);
-    QCOMPARE(Shortcuts::zoomLevelAfter({Shortcuts::Action::None, 0}, 99), 3);
+    QCOMPARE(Shortcuts::zoomLevelAfter({Shortcuts::Action::SelectAll, 0}, 2), 2);
+    QCOMPARE(Shortcuts::zoomLevelAfter({Shortcuts::Action::ClearSelection, 0}, 2), 2);
+    QCOMPARE(Shortcuts::zoomLevelAfter({Shortcuts::Action::TrashSelected, 0}, 2), 2);
+    QCOMPARE(Shortcuts::zoomLevelAfter({Shortcuts::Action::None, 0}, 99), 4);
 }
 
 QTEST_MAIN(TestShortcuts)

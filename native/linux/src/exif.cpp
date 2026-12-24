@@ -6,6 +6,7 @@
 #include <QTime>
 #include <QList>
 #include <QVector>
+#include <cmath>
 #include <limits>
 #include <utility>
 
@@ -175,6 +176,193 @@ std::optional<qint64> parseExifApp1(const QByteArray &b, int start, int length)
     if (length < 14 || start < 0 || start + 14 > b.size() || !hasExifHeader(b, start))
         return std::nullopt;
     return Exif::parseTiffDate(b, start + 6);
+}
+
+int exifTypeSize(int type)
+{
+    switch (type) {
+    case 1: case 2: case 6: case 7: return 1;
+    case 3: case 8: return 2;
+    case 4: case 9: case 11: return 4;
+    case 5: case 10: case 12: return 8;
+    default: return 1;
+    }
+}
+
+struct GpsParse {
+    std::optional<GeoPoint> point;
+    bool truncated = false;
+};
+
+double gpsDms(const QByteArray &b, int pos, bool little)
+{
+    double value = 0.0;
+    double divisor = 1.0;
+    for (int i = 0; i < 3; ++i) {
+        const quint32 num = u32(b, pos + i * 8, little);
+        const quint32 den = u32(b, pos + i * 8 + 4, little);
+        if (den == 0)
+            return NAN;
+        value += (double(num) / double(den)) / divisor;
+        divisor *= 60.0;
+    }
+    return value;
+}
+
+GpsParse parseGpsFromTiff(const QByteArray &b, int tiff)
+{
+    GpsParse out;
+    if (tiff < 0 || tiff + 8 > b.size()) {
+        out.truncated = true;
+        return out;
+    }
+    const bool little = b[tiff] == 'I';
+    if (u16(b, tiff + 2, little) != 0x002A)
+        return out;
+    const quint32 ifd0Offset = u32(b, tiff + 4, little);
+    const qint64 ifd0Long = qint64(tiff) + ifd0Offset;
+    if (ifd0Offset < 8 || ifd0Long + 2 > b.size()) {
+        out.truncated = true;
+        return out;
+    }
+    const int ifd0 = int(ifd0Long);
+    const int count0 = u16(b, ifd0, little);
+    if (count0 < 0) {
+        out.truncated = true;
+        return out;
+    }
+    qint64 gpsOffset = -1;
+    int pos = ifd0 + 2;
+    for (int i = 0; i < count0; ++i, pos += 12) {
+        if (pos + 12 > b.size()) {
+            out.truncated = true;
+            return out;
+        }
+        if (u16(b, pos, little) == 0x8825) {
+            gpsOffset = qint64(u32(b, pos + 8, little));
+            break;
+        }
+    }
+    if (gpsOffset < 0)
+        return out;
+    const qint64 gpsLong = qint64(tiff) + gpsOffset;
+    if (gpsLong + 2 > b.size()) {
+        out.truncated = true;
+        return out;
+    }
+    const int gps = int(gpsLong);
+    const int count = u16(b, gps, little);
+    if (count < 0) {
+        out.truncated = true;
+        return out;
+    }
+
+    struct Entry {
+        int tag = 0;
+        int type = 0;
+        quint32 count = 0;
+        int valuePos = 0;
+    };
+    QVector<Entry> entries;
+    entries.reserve(count);
+    pos = gps + 2;
+    for (int i = 0; i < count; ++i, pos += 12) {
+        if (pos + 12 > b.size()) {
+            out.truncated = true;
+            return out;
+        }
+        entries.push_back({u16(b, pos, little), u16(b, pos + 2, little), u32(b, pos + 4, little),
+                           pos + 8});
+    }
+    const auto dataStart = [&](const Entry &e) -> int {
+        const qint64 size = qint64(exifTypeSize(e.type)) * e.count;
+        if (size <= 4)
+            return e.valuePos;
+        const qint64 start = qint64(tiff) + u32(b, e.valuePos, little);
+        if (start < 0 || start + size > b.size()) {
+            out.truncated = true;
+            return -1;
+        }
+        return int(start);
+    };
+    const auto find = [&](int tag) -> const Entry * {
+        for (const Entry &e : entries) {
+            if (e.tag == tag)
+                return &e;
+        }
+        return nullptr;
+    };
+
+    QString latRef, lonRef;
+    const Entry *latEntry = find(0x0002);
+    const Entry *lonEntry = find(0x0004);
+    if (!latEntry || !lonEntry)
+        return out;
+    if (const Entry *ref = find(0x0001)) {
+        if (ref->type == 2) {
+            const int start = dataStart(*ref);
+            if (start < 0)
+                return out;
+            latRef = QString::fromLatin1(b.constData() + start, qMin<int>(int(ref->count), b.size() - start));
+        }
+    }
+    if (const Entry *ref = find(0x0003)) {
+        if (ref->type == 2) {
+            const int start = dataStart(*ref);
+            if (start < 0)
+                return out;
+            lonRef = QString::fromLatin1(b.constData() + start, qMin<int>(int(ref->count), b.size() - start));
+        }
+    }
+    if (latEntry->type != 5 || lonEntry->type != 5 || latEntry->count < 3 || lonEntry->count < 3)
+        return out;
+    const int latStart = dataStart(*latEntry);
+    const int lonStart = dataStart(*lonEntry);
+    if (out.truncated || latStart < 0 || lonStart < 0)
+        return out;
+    if (latStart + 24 > b.size() || lonStart + 24 > b.size()) {
+        out.truncated = true;
+        return out;
+    }
+    double lat = gpsDms(b, latStart, little);
+    double lon = gpsDms(b, lonStart, little);
+    const QString lr = latRef.trimmed().toUpper();
+    const QString lo = lonRef.trimmed().toUpper();
+    if (lr.startsWith('S'))
+        lat = -lat;
+    if (lo.startsWith('W'))
+        lon = -lon;
+    if (std::isfinite(lat) && std::isfinite(lon) && lat >= -90.0 && lat <= 90.0 &&
+        lon >= -180.0 && lon <= 180.0 && !(lat == 0.0 && lon == 0.0)) {
+        out.point = GeoPoint{lat, lon};
+    }
+    return out;
+}
+
+GpsParse parseJpegGpsFull(const QByteArray &header)
+{
+    GpsParse out;
+    if (!Exif::isJpeg(header))
+        return out;
+    for (const JpegSegment &seg : jpegSegments(header)) {
+        if (seg.end > header.size()) {
+            out.truncated = true;
+            break;
+        }
+        if (seg.marker != 0xE1)
+            continue;
+        if (seg.dataLength < 14 || seg.dataStart + 14 > header.size() ||
+            !hasExifHeader(header, seg.dataStart))
+            continue;
+        const GpsParse parsed = parseGpsFromTiff(header, seg.dataStart + 6);
+        if (parsed.point)
+            return parsed;
+        if (parsed.truncated) {
+            out.truncated = true;
+            return out;
+        }
+    }
+    return out;
 }
 
 Dimensions dimensionsAt(const QByteArray &b, int dataStart)
@@ -634,15 +822,10 @@ std::optional<qint64> parseJpegDate(const QByteArray &header)
     return std::nullopt;
 }
 
-std::optional<qint64> readHeicDate(const QString &path)
+namespace {
+
+std::optional<qint64> heicDateFromHeader(QFile &file, qint64 fileSize, const QByteArray &header)
 {
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly))
-        return std::nullopt;
-    const qint64 fileSize = file.size();
-    if (fileSize < 12)
-        return std::nullopt;
-    const QByteArray header = file.read(qMin<qint64>(fileSize, 1024 * 1024));
     if (!isHeic(header))
         return std::nullopt;
 
@@ -679,6 +862,20 @@ std::optional<qint64> readHeicDate(const QString &path)
     if (tiff < 0)
         return std::nullopt;
     return parseTiffDate(payload, tiff);
+}
+
+} // namespace
+
+std::optional<qint64> readHeicDate(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return std::nullopt;
+    const qint64 fileSize = file.size();
+    if (fileSize < 12)
+        return std::nullopt;
+    const QByteArray header = file.read(qMin<qint64>(fileSize, 1024 * 1024));
+    return heicDateFromHeader(file, fileSize, header);
 }
 
 std::optional<qint64> readDateTaken(const QString &path)
@@ -934,6 +1131,66 @@ Dimensions readDimensions(const QString &path)
         return dimensionsFromHeic(header);
     }
     return dimensionsFromTiffRaw(header);
+}
+
+ImageMetadata readMetadata(const QString &path)
+{
+    ImageMetadata out;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return out;
+    const qint64 fileSize = file.size();
+    if (fileSize < 4)
+        return out;
+    QByteArray header = file.read(qMin<qint64>(fileSize, 65536));
+    if (header.isEmpty())
+        return out;
+    if (isJpeg(header)) {
+        out.dateTakenMs = parseJpegDate(header);
+        out.dimensions = dimensionsFromJpeg(header);
+        const GpsParse parsed = parseJpegGpsFull(header);
+        out.gps = parsed.point;
+        out.gpsTruncated = parsed.truncated;
+        return out;
+    }
+    if (isHeic(header)) {
+        const qint64 prefix = qMin<qint64>(fileSize, 1024 * 1024);
+        if (prefix > header.size())
+            header.append(file.read(prefix - header.size()));
+        out.dimensions = dimensionsFromHeic(header);
+        out.dateTakenMs = heicDateFromHeader(file, fileSize, header);
+        return out;
+    }
+    out.dimensions = dimensionsFromTiffRaw(header);
+    return out;
+}
+
+std::optional<GeoPoint> parseJpegGps(const QByteArray &header)
+{
+    return parseJpegGpsFull(header).point;
+}
+
+std::optional<GeoPoint> readGps(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return std::nullopt;
+    const qint64 fileSize = file.size();
+    if (fileSize < 12)
+        return std::nullopt;
+    QByteArray header = file.read(qMin<qint64>(fileSize, 65536));
+    if (header.isEmpty() || !isJpeg(header))
+        return std::nullopt;
+    GpsParse parsed = parseJpegGpsFull(header);
+    if (parsed.point)
+        return parsed.point;
+    if (parsed.truncated && fileSize > header.size()) {
+        if (!file.seek(0))
+            return std::nullopt;
+        header = file.read(qMin<qint64>(fileSize, 262144));
+        parsed = parseJpegGpsFull(header);
+    }
+    return parsed.point;
 }
 
 Dimensions jpegDimensionsRaw(const QByteArray &bytes)

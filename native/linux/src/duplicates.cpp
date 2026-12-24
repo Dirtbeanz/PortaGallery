@@ -38,8 +38,10 @@ std::optional<QString> signature(const QString &path)
     return QStringLiteral("%1_%2_%3").arg(length).arg(fnv1a64(head), tailHash);
 }
 
-QVector<QVector<PhotoItem>> findDuplicates(const QVector<PhotoItem> &photos,
-                                           const std::function<void(int, int)> &onProgress)
+QVector<QVector<PhotoItem>> findDuplicates(
+    const QVector<PhotoItem> &photos, const std::function<void(int, int)> &onProgress,
+    const std::function<std::optional<QString>(const PhotoItem &)> &lookup,
+    const std::function<void(const PhotoItem &, const QString &)> &store)
 {
     QVector<qint64> sizeOrder;
     QHash<qint64, QVector<PhotoItem>> bySize;
@@ -64,7 +66,14 @@ QVector<QVector<PhotoItem>> findDuplicates(const QVector<PhotoItem> &photos,
     QHash<QString, QVector<PhotoItem>> byHash;
     int scanned = 0;
     for (const PhotoItem &photo : candidates) {
-        const auto sig = signature(photo.path);
+        std::optional<QString> sig;
+        if (lookup)
+            sig = lookup(photo);
+        if (!sig) {
+            sig = signature(photo.path);
+            if (sig && store)
+                store(photo, *sig);
+        }
         if (sig) {
             if (!byHash.contains(*sig))
                 hashOrder << *sig;

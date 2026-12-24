@@ -87,6 +87,21 @@ class VisibleItemsPlannerTest {
         assertTrue(VisibleItemsPlanner.photosForEntries(layout, sections, 2, 1).isEmpty())
     }
 
+    @Test
+    fun entryRangeMatchesInclusiveEdgeContacts() {
+        val sections = listOf(
+            DateSection("Day 0", listOf(photo("a.jpg"))),
+            DateSection("Day 1", listOf(photo("b.jpg"))),
+        )
+        val layout = JustifiedLayout.build(sections, 400f, 100f) { 1.0 }
+        // Entries: header 0..46, row 46..148, header 148..194, row 194..296.
+        assertEquals(0..1, VisibleItemsPlanner.visibleEntryRange(layout, 0f, 46f, 0f))
+        assertEquals(0..3, VisibleItemsPlanner.visibleEntryRange(layout, 100f, 100f, 100f))
+        assertEquals(1..1, VisibleItemsPlanner.visibleEntryRange(layout, 46f, 0f, 0f))
+        assertTrue(VisibleItemsPlanner.visibleEntryRange(layout, -100f, 0f, 0f).isEmpty())
+        assertTrue(VisibleItemsPlanner.visibleEntryRange(layout, 100000f, 100f, 0f).isEmpty())
+    }
+
     private fun photo(name: String) = PhotoItem(
         path = "/fixture/$name",
         name = name,

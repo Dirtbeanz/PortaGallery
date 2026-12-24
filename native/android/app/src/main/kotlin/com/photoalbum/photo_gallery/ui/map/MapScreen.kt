@@ -1,7 +1,9 @@
 package com.photoalbum.photo_gallery.ui.map
 
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
@@ -11,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -21,25 +25,33 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.photoalbum.photo_gallery.data.model.PhotoItem
 import com.photoalbum.photo_gallery.platform.AndroidOsmTiles
 import com.photoalbum.photo_gallery.ui.GalleryUiState
+import java.io.File
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 internal object MapTestTags {
     const val MAP = "map-canvas"
@@ -54,6 +66,7 @@ data class MapActions(
     val onBack: () -> Unit = {},
     val onRescan: () -> Unit = {},
     val onPhotoClick: (PhotoItem) -> Unit = {},
+    val onVisiblePhotos: (List<PhotoItem>) -> Unit = {},
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -62,6 +75,7 @@ internal fun MapContent(
     state: GalleryUiState,
     actions: MapActions,
     modifier: Modifier = Modifier,
+    thumbnails: Map<String, File> = emptyMap(),
     tileLoader: suspend (z: Int, x: Int, y: Int) -> ImageBitmap? = { z, x, y ->
         AndroidOsmTiles.fetchTile(z, x, y)
     },
@@ -107,7 +121,7 @@ internal fun MapContent(
                     )
                 }
             } else {
-                MapViewport(state, actions, tileLoader)
+                MapViewport(state, actions, thumbnails, tileLoader)
             }
         }
     }
@@ -117,6 +131,7 @@ internal fun MapContent(
 private fun MapViewport(
     state: GalleryUiState,
     actions: MapActions,
+    thumbnails: Map<String, File>,
     tileLoader: suspend (z: Int, x: Int, y: Int) -> ImageBitmap?,
 ) {
     val density = LocalDensity.current
@@ -159,6 +174,20 @@ private fun MapViewport(
         val tiles = remember(center, zoom, widthPx, heightPx) {
             MapProjection.visibleTiles(center, zoom, widthPx.toDouble(), heightPx.toDouble())
         }
+        val clusters = remember(state.mapPoints, center, zoom, widthPx, heightPx) {
+            MapClusters.build(
+                state.mapPoints, center, zoom,
+                widthPx.toDouble(), heightPx.toDouble(),
+            )
+        }
+        val leaders = remember(clusters, state.mapPoints) {
+            clusters.mapNotNull { cluster ->
+                state.mapPoints.getOrNull(cluster.leaderIndex)?.photo
+            }.distinctBy { it.path }
+        }
+        LaunchedEffect(leaders) {
+            actions.onVisiblePhotos(leaders)
+        }
         val bitmaps = remember { mutableStateMapOf<MapTile, ImageBitmap>() }
         LaunchedEffect(tiles) {
             for (tile in tiles) {
@@ -188,27 +217,96 @@ private fun MapViewport(
             )
         }
 
-        for (point in state.mapPoints) {
-            val screen = MapProjection.toScreen(
-                point.lat, point.lon, center, zoom,
-                widthPx.toDouble(), heightPx.toDouble(),
-            )
-            if (screen.x !in -48.0..(widthPx + 48.0) || screen.y !in -48.0..(heightPx + 48.0)) continue
-            Box(
-                modifier = Modifier
-                    .offset {
-                        IntOffset(
-                            (screen.x - 16 * density.density).roundToInt(),
-                            (screen.y - 30 * density.density).roundToInt(),
-                        )
+        for (cluster in clusters) {
+            val point = state.mapPoints.getOrNull(cluster.leaderIndex) ?: continue
+            val onScreen = cluster.screen
+            val count = cluster.count
+            val sizeDp = if (count > 1) 46.dp else 40.dp
+            val half = (if (count > 1) 23f else 20f) * density.density
+            key(cluster.leaderIndex) {
+                Box(
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(
+                                (onScreen.x - half).roundToInt(),
+                                (onScreen.y - half).roundToInt(),
+                            )
+                        }
+                        .size(sizeDp)
+                        .clickable {
+                            if (count == 1) {
+                                actions.onPhotoClick(point.photo)
+                            } else if (zoom < MapProjection.MAX_ZOOM - 1.0) {
+                                centerState.value = GeoCoord(point.lat, point.lon)
+                                zoomState.value = MapProjection.clampZoom(zoom + 2.0)
+                            } else {
+                                actions.onPhotoClick(point.photo)
+                            }
+                        }
+                        .testTag(MapTestTags.MARKER),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.secondaryContainer)
+                            .border(2.dp, Color.White, RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val thumbnail = thumbnails[point.photo.path]
+                        if (thumbnail != null) {
+                            val bitmap by produceState<ImageBitmap?>(initialValue = null, thumbnail.path) {
+                                value = withContext(Dispatchers.IO) {
+                                    try {
+                                        BitmapFactory.decodeFile(thumbnail.path)?.asImageBitmap()
+                                    } catch (_: Exception) {
+                                        null
+                                    }
+                                }
+                            }
+                            val image = bitmap
+                            if (image != null) {
+                                Image(
+                                    bitmap = image,
+                                    contentDescription = point.photo.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                MapMarkerFallback(count)
+                            }
+                        } else {
+                            MapMarkerFallback(count)
+                        }
                     }
-                    .size(32.dp)
-                    .clickable { actions.onPhotoClick(point.photo) }
-                    .testTag(MapTestTags.MARKER),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("📍", fontSize = 22.sp)
+                    if (count > 1) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = 4.dp, y = (-4).dp)
+                                .background(MaterialTheme.colorScheme.primary, CircleShape)
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = if (count > 99) "99+" else "$count",
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
             }
         }
     }
+}
+
+@Composable
+private fun MapMarkerFallback(count: Int) {
+    Text(
+        text = if (count > 1) "$count" else "▣",
+        color = MaterialTheme.colorScheme.onSecondaryContainer,
+        fontSize = if (count > 1) 14.sp else 18.sp,
+        fontWeight = FontWeight.SemiBold,
+    )
 }

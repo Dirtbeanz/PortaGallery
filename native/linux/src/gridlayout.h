@@ -2,9 +2,11 @@
 
 #include "scanner.h"
 
+#include <QHash>
 #include <QString>
 #include <QVector>
 #include <functional>
+#include <optional>
 
 /** Sort choice and label, matching the Android SortMode. */
 enum class SortField { Name, DateModified, DateTaken, Size };
@@ -43,18 +45,18 @@ struct DateSection {
 
 /** Groups sorted photos into date sections, matching the Android DateGrouper. */
 namespace DateGrouper {
-/** 0 = year, 1 = month, 2 and 3 = day. */
+/** 0 = year (zoom 0 and 1), 1 = month (zoom 2), 2 = day (zoom 3 and 4). */
 int groupLevel(int zoomLevel);
 QString dateKey(qint64 millis, int zoomLevel);
 QVector<DateSection> buildSections(const QVector<PhotoItem> &photos, const SortMode &mode,
                                    int zoomLevel);
 }
 
-/** Four zoom levels and row heights in pixels, matching Android ZoomLevels. */
+/** Five zoom levels and row heights in pixels, matching Android ZoomLevels. */
 namespace ZoomLevels {
 inline constexpr int Min = 0;
-inline constexpr int Max = 3;
-inline constexpr int Default = 1;
+inline constexpr int Max = 4;
+inline constexpr int Default = 2;
 int clamp(int level);
 double rowHeight(int level, double width);
 }
@@ -83,6 +85,8 @@ struct GridLayout {
     double rowHeight = 0.0;
     QVector<QVector<GridRow>> rowsBySection;
     QVector<TimelineEntry> entries;
+    /** Timeline entry index for each photo path; keeps anchor restore O(1). */
+    QHash<QString, int> entryByPhotoPath;
     double totalHeight = 0.0;
 };
 
@@ -101,3 +105,48 @@ GridLayout build(const QVector<DateSection> &sections, double layoutWidth, doubl
 
 /** Aspect ratio after a quarter-turn rotation override, matching Android ViewerRotation. */
 double displayAspectRatio(double ratio, int quarterTurns);
+
+/** Timeline lookups shared by painting, hit testing, and scrolling. */
+namespace Timeline {
+/** Index of the last entry whose start is at or before [y]; 0 for empty range or -1 if empty. */
+int lastIndexAtOrBefore(const GridLayout &layout, double y);
+}
+
+/** Active date label for the top-center indicator while scrolling. */
+namespace DateIndicator {
+/** Section of the entry at the vertical center of the viewport, or -1 for an empty layout. */
+int activeSectionIndex(const GridLayout &layout, double scrollOffset, double viewportHeight);
+QString activeLabel(const GridLayout &layout, const QVector<DateSection> &sections,
+                    double scrollOffset, double viewportHeight);
+}
+
+/** Keeps the same region visible when the zoom level changes, like the Android GridAnchor. */
+struct ZoomAnchor {
+    QString path;
+    double fraction = 0.0;
+};
+
+namespace GridAnchor {
+std::optional<ZoomAnchor> capture(const GridLayout &layout, const QVector<DateSection> &sections,
+                                  double scrollOffset);
+std::optional<double> restoreOffset(const GridLayout &layout, const QVector<DateSection> &sections,
+                                    const ZoomAnchor &anchor);
+}
+
+namespace VisibleItemsPlanner {
+inline constexpr double DefaultCacheMargin = 800.0;
+
+/** Bounds thumbnail work to visible timeline entries plus a cache margin. */
+struct EntryRange {
+    int first = 0;
+    int last = -1;
+    bool isValid() const { return first <= last && last >= 0; }
+};
+
+EntryRange visibleEntryRange(const GridLayout &layout, double scrollOffset, double viewportHeight,
+                             double cacheMargin = DefaultCacheMargin);
+QVector<PhotoItem> photosForEntries(const GridLayout &layout, int firstEntry, int lastEntry);
+QVector<PhotoItem> visiblePhotos(const GridLayout &layout, double scrollOffset,
+                                 double viewportHeight,
+                                 double cacheMargin = DefaultCacheMargin);
+}

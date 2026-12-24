@@ -16,6 +16,8 @@ public:
     bool saveShowHiddenFolders(bool value);
     bool saveTheme(const QString &value);
     bool saveAccentColor(const QString &value);
+    bool saveAlbumLayout(const QString &value);
+    bool saveCollectionLayout(const QString &value);
 
     /** True when a library path is saved, even if the folder is missing. */
     bool hasLibrary() const { return !libraryPath.trimmed().isEmpty(); }
@@ -25,6 +27,8 @@ public:
     bool showHiddenFolders = false;
     QString theme = QStringLiteral("system");
     QString accentColor = QStringLiteral("blue");
+    QString albumLayout = QStringLiteral("list");
+    QString collectionLayout = QStringLiteral("list");
     QString lastError;
 
 private:

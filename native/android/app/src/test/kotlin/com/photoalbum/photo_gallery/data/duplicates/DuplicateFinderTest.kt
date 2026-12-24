@@ -100,6 +100,50 @@ class DuplicateFinderTest {
     }
 
     @Test
+    fun usesCachedSignaturesAndStoresOnlyMisses() {
+        val content = ByteArray(1000) { (it % 256).toByte() }
+        val other = ByteArray(1000) { ((it * 7 + 3) % 256).toByte() }
+        val a = File(root, "a.jpg").apply { writeBytes(content) }
+        val b = File(root, "b.jpg").apply { writeBytes(content) }
+        val c = File(root, "c.jpg").apply { writeBytes(other) }
+        val d = File(root, "d.jpg").apply { writeBytes(other) }
+        val photos = listOf(item(a), item(b), item(c), item(d))
+        val stored = HashMap<String, String>()
+
+        val first = DuplicateFinder.findDuplicates(photos, { _, _ -> }, null) { photo, sig ->
+            stored[photo.path] = sig
+        }
+        assertEquals(2, first.size)
+        assertEquals(4, stored.size)
+        assertEquals(stored[a.path], stored[b.path])
+        assertEquals(stored[c.path], stored[d.path])
+
+        var storeCalls = 0
+        val second = DuplicateFinder.findDuplicates(
+            photos,
+            { _, _ -> },
+            { photo -> stored[photo.path] },
+            { _, _ -> storeCalls++ },
+        )
+        assertEquals(2, second.size)
+        assertEquals(0, storeCalls)
+
+        stored.remove(a.path)
+        var secondStoreCalls = 0
+        val third = DuplicateFinder.findDuplicates(
+            photos,
+            { _, _ -> },
+            { photo -> stored[photo.path] },
+            { photo, sig ->
+                secondStoreCalls++
+                stored[photo.path] = sig
+            },
+        )
+        assertEquals(2, third.size)
+        assertEquals(1, secondStoreCalls)
+    }
+
+    @Test
     fun missingFileIsSkipped() {
         val missing = PhotoItem("/no/such/file.jpg", "file.jpg", "", 10, 0, false)
         assertTrue(DuplicateFinder.findDuplicates(listOf(missing, missing.copy(path = "/also/missing.jpg"))).isEmpty())

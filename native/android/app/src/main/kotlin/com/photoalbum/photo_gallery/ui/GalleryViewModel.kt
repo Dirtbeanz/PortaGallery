@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import com.photoalbum.photo_gallery.AppFiles
 import com.photoalbum.photo_gallery.data.ConfigStore
 import com.photoalbum.photo_gallery.data.GalleryConfig
+import com.photoalbum.photo_gallery.data.db.CachedPhotoEntry
 import com.photoalbum.photo_gallery.data.db.GalleryDatabase
 import com.photoalbum.photo_gallery.data.db.PhotoNote
 import com.photoalbum.photo_gallery.data.db.TrashEntry
@@ -18,6 +19,7 @@ import com.photoalbum.photo_gallery.data.db.VirtualAlbum
 import com.photoalbum.photo_gallery.data.diagnostics.DiagnosticLog
 import com.photoalbum.photo_gallery.data.duplicates.DuplicateFinder
 import com.photoalbum.photo_gallery.data.metadata.DateResolver
+import com.photoalbum.photo_gallery.data.metadata.GeoPoint
 import com.photoalbum.photo_gallery.data.metadata.GpsReader
 import com.photoalbum.photo_gallery.data.metadata.JpegInspector
 import com.photoalbum.photo_gallery.data.model.PhotoItem
@@ -84,6 +86,8 @@ data class GalleryUiState(
     val selectionMode: Boolean = false,
     val selectedPaths: Set<String> = emptySet(),
     val showHiddenFolders: Boolean = false,
+    val albumLayout: String = "grid",
+    val collectionLayout: String = "grid",
     val themeMode: ThemeMode = ThemeMode.System,
     val accentColor: AccentColor = AccentColor.Blue,
     val driveMissing: Boolean = false,
@@ -106,6 +110,9 @@ data class ViewerUiState(val photos: List<PhotoItem>, val index: Int)
 
 /** A photo with EXIF GPS location for the map screen. */
 data class MapPhoto(val photo: PhotoItem, val lat: Double, val lon: Double)
+
+private data class GpsCacheEntry(val sizeBytes: Long, val modifiedAtMs: Long, val point: GeoPoint?)
+private data class SignatureCacheEntry(val sizeBytes: Long, val modifiedAtMs: Long, val signature: String)
 
 /** Result of writing the CSV backup report. */
 data class BackupReportState(val path: String, val summary: BackupReport.Summary)
@@ -130,6 +137,9 @@ class GalleryViewModel @JvmOverloads constructor(
     )
     private var loader: ThumbnailLoader = newLoader()
     private val rescanMutex = Mutex()
+    private val cacheLock = Any()
+    private val gpsCache = HashMap<String, GpsCacheEntry>()
+    private val signatureCache = HashMap<String, SignatureCacheEntry>()
 
     val logPath: String?
         get() = diagnostics.logPath
@@ -190,7 +200,7 @@ class GalleryViewModel @JvmOverloads constructor(
             emptyMap()
         }
         val cached = try {
-            database.loadPhotoCache()
+            database.loadPhotoCacheEntries()
         } catch (_: Exception) {
             null
         }
@@ -226,6 +236,8 @@ class GalleryViewModel @JvmOverloads constructor(
                     current.copy(
                         libraryPath = config.libraryPath,
                         showHiddenFolders = config.showHiddenFolders,
+                        albumLayout = config.albumLayout,
+                        collectionLayout = config.collectionLayout,
                         themeMode = ThemeMode.fromKey(config.themeMode),
                         accentColor = AccentColor.fromKey(config.accentColor),
                         rotationTurns = rotations,
@@ -246,12 +258,12 @@ class GalleryViewModel @JvmOverloads constructor(
         val root = File(config.libraryPath!!)
         val rootPrefix = root.path.trimEnd(File.separatorChar) + File.separatorChar
         val cachedInRoot = cached.orEmpty().filter {
-            it.path.startsWith(rootPrefix) || it.path == root.path
+            it.photo.path.startsWith(rootPrefix) || it.photo.path == root.path
         }
         if (!root.isDirectory) {
             // Drive not mounted: keep the cached listing and show the banner.
             publish(
-                cachedInRoot.map { applyOverride(it, overrides) },
+                cachedInRoot.map { applyOverride(it.photo, overrides) },
                 loading = false,
                 configured = true,
                 rescanning = false,
@@ -259,12 +271,12 @@ class GalleryViewModel @JvmOverloads constructor(
             )
             return@withContext
         }
-        val cachedIndex = cachedInRoot.associateBy { it.path }
+        val cachedIndex = cachedInRoot.associateBy { it.photo.path }
         val hadCache = cachedInRoot.isNotEmpty()
         // Show the SQLite cache at once, then rescan in the background.
         if (hadCache) {
             publish(
-                cachedInRoot.map { applyOverride(it, overrides) },
+                cachedInRoot.map { applyOverride(it.photo, overrides) },
                 loading = false,
                 configured = true,
                 rescanning = true,
@@ -321,9 +333,14 @@ class GalleryViewModel @JvmOverloads constructor(
     private suspend fun rescanBlocking(rootPath: String) {
         rescanMutex.withLock {
             mainHandler.post { _state.update { it.copy(isRescanning = true) } }
+            val cachedIndex = try {
+                database.loadPhotoCacheEntries().orEmpty().associateBy { it.photo.path }
+            } catch (_: Exception) {
+                emptyMap()
+            }
             runRescan(
                 File(rootPath),
-                _state.value.photos.associateBy { it.path },
+                cachedIndex,
                 _state.value.dateOverrides,
                 publishPartial = false,
             )
@@ -341,7 +358,7 @@ class GalleryViewModel @JvmOverloads constructor(
 
     private suspend fun runRescan(
         root: File,
-        cachedIndex: Map<String, PhotoItem>,
+        cachedIndex: Map<String, CachedPhotoEntry>,
         overrides: Map<String, Long>,
         publishPartial: Boolean,
     ) {
@@ -371,13 +388,13 @@ class GalleryViewModel @JvmOverloads constructor(
         val result = ArrayList<PhotoItem>(scanned.size)
         for (item in scanned) {
             val old = cachedIndex[item.path]
-            // Reuse cached rows for unchanged files that already have a
-            // verified ratio and a date. Others are read from the file.
-            val reusable = old != null &&
-                old.sizeBytes == item.sizeBytes &&
-                old.modifiedAtMs == item.modifiedAtMs &&
-                (item.isVideo || (old.aspectRatio != 1.0 && old.dateTakenMs != null))
-            val merged = if (reusable) old!!.copy(name = item.name, album = item.album) else enrich(item)
+            // Reuse current cache rows for unchanged files. Only new or
+            // changed files are read from disk.
+            val reusable = old != null && old.valid &&
+                old.photo.sizeBytes == item.sizeBytes &&
+                old.photo.modifiedAtMs == item.modifiedAtMs &&
+                old.photo.isVideo == item.isVideo
+            val merged = if (reusable) old!!.photo.copy(name = item.name, album = item.album) else enrich(item)
             result.add(applyOverride(merged, overrides))
             if (publishPartial && result.size % 100 == 0) {
                 publish(ArrayList(result), loading = false, configured = true, rescanning = true)
@@ -985,6 +1002,19 @@ class GalleryViewModel @JvmOverloads constructor(
         _state.update { it.copy(selectionMode = false, selectedPaths = emptySet()) }
     }
 
+    /** Selects every photo in the current grid sections. */
+    fun selectAll() {
+        val paths = _state.value.sections
+            .flatMap { section -> section.photos.map { it.path } }
+            .toSet()
+        _state.update { it.copy(selectionMode = true, selectedPaths = paths) }
+    }
+
+    /** Clears selected paths but keeps selection mode open. */
+    fun deselectAll() {
+        _state.update { it.copy(selectedPaths = emptySet()) }
+    }
+
     fun setFavoritesSelected(favorite: Boolean) {
         val paths = _state.value.selectedPaths
         if (paths.isEmpty()) return
@@ -1226,6 +1256,28 @@ class GalleryViewModel @JvmOverloads constructor(
         }
     }
 
+    fun setAlbumLayout(layout: String) {
+        val clean = if (layout == "list") "list" else "grid"
+        mainHandler.post { _state.update { it.copy(albumLayout = clean) } }
+        launchIo {
+            try {
+                configStore.saveAlbumLayout(clean)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun setCollectionLayout(layout: String) {
+        val clean = if (layout == "list") "list" else "grid"
+        mainHandler.post { _state.update { it.copy(collectionLayout = clean) } }
+        launchIo {
+            try {
+                configStore.saveCollectionLayout(clean)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     /** Saves a new library path and rescans. Returns false for a missing folder. */
     fun setLibraryPath(path: String): Boolean {
         val clean = path.trim()
@@ -1414,11 +1466,36 @@ class GalleryViewModel @JvmOverloads constructor(
                     )
                 }
             }
-            val groups = DuplicateFinder.findDuplicates(photos) { scanned, total ->
-                mainHandler.post {
-                    _state.update { it.copy(duplicatesScanned = scanned, duplicatesTotal = total) }
-                }
-            }
+            val groups = DuplicateFinder.findDuplicates(
+                photos,
+                onProgress = { scanned, total ->
+                    if (scanned == total || scanned <= 1 || total <= 20 ||
+                        scanned % maxOf(1, total / 20) == 0
+                    ) {
+                        mainHandler.post {
+                            _state.update { it.copy(duplicatesScanned = scanned, duplicatesTotal = total) }
+                        }
+                    }
+                },
+                lookup = { photo ->
+                    synchronized(cacheLock) {
+                        signatureCache[photo.path]
+                            ?.takeIf {
+                                it.sizeBytes == photo.sizeBytes && it.modifiedAtMs == photo.modifiedAtMs
+                            }
+                            ?.signature
+                    }
+                },
+                store = { photo, signature ->
+                    synchronized(cacheLock) {
+                        signatureCache[photo.path] = SignatureCacheEntry(
+                            photo.sizeBytes,
+                            photo.modifiedAtMs,
+                            signature,
+                        )
+                    }
+                },
+            )
             val preselect = groups.flatMap { it.drop(1) }.mapTo(HashSet()) { it.path }
             mainHandler.post {
                 _state.update {
@@ -1487,11 +1564,25 @@ class GalleryViewModel @JvmOverloads constructor(
             }
             val points = ArrayList<MapPhoto>()
             var scanned = 0
+            val progressStep = maxOf(25, photos.size / 20)
             for (photo in photos) {
-                val geo = GpsReader.read(File(photo.path))
+                val cached = synchronized(cacheLock) {
+                    gpsCache[photo.path]?.takeIf {
+                        it.sizeBytes == photo.sizeBytes && it.modifiedAtMs == photo.modifiedAtMs
+                    }
+                }
+                val geo = if (cached != null) {
+                    cached.point
+                } else {
+                    val read = GpsReader.read(File(photo.path))
+                    synchronized(cacheLock) {
+                        gpsCache[photo.path] = GpsCacheEntry(photo.sizeBytes, photo.modifiedAtMs, read)
+                    }
+                    read
+                }
                 if (geo != null) points.add(MapPhoto(photo, geo.lat, geo.lon))
                 scanned++
-                if (scanned % 25 == 0 || scanned == photos.size) {
+                if (scanned % progressStep == 0 || scanned == photos.size) {
                     val snapshot = ArrayList(points)
                     val done = scanned
                     mainHandler.post { _state.update { it.copy(mapPoints = snapshot, mapScanned = done) } }

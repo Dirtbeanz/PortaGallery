@@ -3,6 +3,8 @@ package com.photoalbum.photo_gallery.data.scan
 import com.photoalbum.photo_gallery.data.model.PhotoItem
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.attribute.BasicFileAttributes
 
 /**
  * Walks a library folder and returns supported files. Rules: spec section 4.
@@ -43,7 +45,7 @@ class Scanner(private val showHidden: Boolean = false) {
 
         if (!showHidden) {
             val hasNoMedia = entries.any { entry ->
-                entry.isFile && entry.name.equals(".nomedia", ignoreCase = true)
+                entry.name.equals(".nomedia", ignoreCase = true) && entry.isFile
             }
             if (hasNoMedia) return
         }
@@ -54,13 +56,19 @@ class Scanner(private val showHidden: Boolean = false) {
                 val name = entry.name
                 if (isRoot && name == TRASH_DIR) continue
                 if (!showHidden && name.startsWith(".")) continue
-                if (Files.isSymbolicLink(entry.toPath())) continue
+                // One lstat per entry instead of repeated File stats.
+                val attrs = Files.readAttributes(
+                    entry.toPath(),
+                    BasicFileAttributes::class.java,
+                    LinkOption.NOFOLLOW_LINKS,
+                )
+                if (attrs.isSymbolicLink) continue
 
-                if (entry.isDirectory) {
+                if (attrs.isDirectory) {
                     stack.add(entry)
                     continue
                 }
-                if (!entry.isFile) continue
+                if (!attrs.isRegularFile) continue
                 if (!MediaTypes.isSupported(name)) continue
 
                 val parent = entry.parentFile ?: continue
@@ -74,8 +82,8 @@ class Scanner(private val showHidden: Boolean = false) {
                         path = entry.path,
                         name = name,
                         album = album,
-                        sizeBytes = entry.length(),
-                        modifiedAtMs = entry.lastModified(),
+                        sizeBytes = attrs.size(),
+                        modifiedAtMs = attrs.lastModifiedTime().toMillis(),
                         isVideo = MediaTypes.isVideoPath(name),
                     ),
                 )

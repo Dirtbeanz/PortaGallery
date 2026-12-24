@@ -1,12 +1,16 @@
 package com.photoalbum.photo_gallery.ui.grid
 
-/** Four zoom levels and their row heights, matching the Flutter app. */
+/**
+ * Five zoom levels and their row heights, matching the Linux and Flutter apps.
+ * Level 2 keeps the old default size; level 0 adds a wider overview and
+ * level 4 is a larger close-up.
+ */
 object ZoomLevels {
     const val MIN = 0
-    const val MAX = 3
-    const val DEFAULT = 1
+    const val MAX = 4
+    const val DEFAULT = 2
 
-    private val BASE_HEIGHTS = floatArrayOf(56f, 72f, 112f, 170f)
+    private val BASE_HEIGHTS = floatArrayOf(30f, 48f, 72f, 116f, 200f)
 
     fun clamp(level: Int): Int = level.coerceIn(MIN, MAX)
 

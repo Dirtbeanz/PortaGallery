@@ -2,6 +2,7 @@
 
 #include <QDate>
 #include <QDateTime>
+#include <QSet>
 #include <QTime>
 #include <QtTest>
 #include <algorithm>
@@ -38,6 +39,18 @@ private slots:
     void buildPlacesHeadersAndRowsInTimelineOrder();
     void buildEmptySectionsHasNoEntries();
     void displayRatioSwapsOnOddTurns();
+    void timelineBinarySearchFindsEntriesAndGaps();
+    void dateIndicatorTracksViewportCenter();
+    void dateIndicatorIsMissingForEmptyLayout();
+    void dateIndicatorHandlesRowAndHeaderEntries();
+    void gridAnchorKeepsTimelineRegionVisible();
+    void gridAnchorOnHeaderUsesFirstPhotoOfSection();
+    void gridAnchorReturnsNullWhenNothingMatches();
+    void gridAnchorWorksWithMultipleRowsPerSection();
+    void largeTimelineOnlyRequestsNearbyThumbnails();
+    void visibleEntryRangeIsEmptyForEmptyLayout();
+    void photosForEntriesSkipsHeadersAndClampsRange();
+    void visibleEntryRangeUsesInclusiveEdgesAndMargin();
 };
 
 static PhotoItem photo(const QString &name, double ratio = 1.0, qint64 modified = 1000,
@@ -82,32 +95,38 @@ void TestGridLayout::zoomLevelsClampAndScaleByWidth()
     QCOMPARE(ZoomLevels::clamp(-5), 0);
     QCOMPARE(ZoomLevels::clamp(0), 0);
     QCOMPARE(ZoomLevels::clamp(3), 3);
-    QCOMPARE(ZoomLevels::clamp(99), 3);
-    QCOMPARE(ZoomLevels::Default, 1);
+    QCOMPARE(ZoomLevels::clamp(4), 4);
+    QCOMPARE(ZoomLevels::clamp(99), 4);
+    QCOMPARE(ZoomLevels::Default, 2);
+    QCOMPARE(ZoomLevels::Min, 0);
+    QCOMPARE(ZoomLevels::Max, 4);
 
-    const double phone[4] = {39.2, 50.4, 78.4, 119.0};
-    const double tablet[4] = {47.6, 61.2, 95.2, 144.5};
-    const double desktop[4] = {56.0, 72.0, 112.0, 170.0};
-    for (int zoom = 0; zoom <= 3; zoom++) {
+    const double phone[5] = {21.0, 33.6, 50.4, 81.2, 140.0};
+    const double tablet[5] = {25.5, 40.8, 61.2, 98.6, 170.0};
+    const double desktop[5] = {30.0, 48.0, 72.0, 116.0, 200.0};
+    for (int zoom = 0; zoom <= 4; zoom++) {
         QVERIFY(qAbs(ZoomLevels::rowHeight(zoom, 400.0) - phone[zoom]) < 0.001);
         QVERIFY(qAbs(ZoomLevels::rowHeight(zoom, 700.0) - tablet[zoom]) < 0.001);
         QVERIFY(qAbs(ZoomLevels::rowHeight(zoom, 1000.0) - desktop[zoom]) < 0.001);
     }
-    QVERIFY(qAbs(ZoomLevels::rowHeight(0, 599.9) - 39.2) < 0.01);
-    QVERIFY(qAbs(ZoomLevels::rowHeight(0, 600.0) - 47.6) < 0.01);
-    QVERIFY(qAbs(ZoomLevels::rowHeight(0, 900.0) - 56.0) < 0.01);
+    QVERIFY(qAbs(ZoomLevels::rowHeight(0, 599.9) - 21.0) < 0.01);
+    QVERIFY(qAbs(ZoomLevels::rowHeight(0, 600.0) - 25.5) < 0.01);
+    QVERIFY(qAbs(ZoomLevels::rowHeight(0, 900.0) - 30.0) < 0.01);
 }
 
 void TestGridLayout::zoomLevelsGrowWithEachLevel()
 {
-    for (double width : {400.0, 1000.0}) {
+    for (double width : {400.0, 700.0, 1000.0}) {
         double previous = 0.0;
-        for (int zoom = 0; zoom <= 3; zoom++) {
+        for (int zoom = 0; zoom <= ZoomLevels::Max; zoom++) {
             const double height = ZoomLevels::rowHeight(zoom, width);
             QVERIFY(height > previous);
             previous = height;
         }
     }
+    // The top two levels are far apart so the close-up is clearly larger.
+    QVERIFY(ZoomLevels::rowHeight(4, 1000.0) / ZoomLevels::rowHeight(3, 1000.0) > 1.5);
+    QVERIFY(ZoomLevels::rowHeight(0, 1000.0) / ZoomLevels::rowHeight(1, 1000.0) < 0.7);
 }
 
 void TestGridLayout::defaultSortModeAndLabels()
@@ -173,11 +192,17 @@ void TestGridLayout::sortsBySizeAndKeepsInputOrderForTies()
 void TestGridLayout::dateKeysChangeWithZoomLevel()
 {
     const qint64 ms = millis(2024, 3, 4);
+    QCOMPARE(DateGrouper::groupLevel(0), 0);
+    QCOMPARE(DateGrouper::groupLevel(1), 0);
+    QCOMPARE(DateGrouper::groupLevel(2), 1);
+    QCOMPARE(DateGrouper::groupLevel(3), 2);
+    QCOMPARE(DateGrouper::groupLevel(4), 2);
     QCOMPARE(DateGrouper::dateKey(ms, 0), QStringLiteral("2024"));
     QCOMPARE(DateGrouper::dateKey(ms, -1), QStringLiteral("2024"));
-    QCOMPARE(DateGrouper::dateKey(ms, 1), QStringLiteral("2024-03"));
-    QCOMPARE(DateGrouper::dateKey(ms, 2), QStringLiteral("2024-03-04"));
+    QCOMPARE(DateGrouper::dateKey(ms, 1), QStringLiteral("2024"));
+    QCOMPARE(DateGrouper::dateKey(ms, 2), QStringLiteral("2024-03"));
     QCOMPARE(DateGrouper::dateKey(ms, 3), QStringLiteral("2024-03-04"));
+    QCOMPARE(DateGrouper::dateKey(ms, 4), QStringLiteral("2024-03-04"));
 }
 
 void TestGridLayout::groupsByYearMonthAndDayWithMatchingLabels()
@@ -189,24 +214,23 @@ void TestGridLayout::groupsByYearMonthAndDayWithMatchingLabels()
     };
     const SortMode mode{SortField::DateTaken, SortOrder::Descending};
 
-    const QVector<DateSection> byYear = DateGrouper::buildSections(photos, mode, 0);
-    QCOMPARE(headers(byYear), QStringList({"2024", "2023"}));
-    QCOMPARE(names(byYear[0].photos), QStringList({"a.jpg", "b.jpg"}));
-    QCOMPARE(names(byYear[1].photos), QStringList({"c.jpg"}));
+    for (int zoom : {0, 1}) {
+        const QVector<DateSection> byYear = DateGrouper::buildSections(photos, mode, zoom);
+        QCOMPARE(headers(byYear), QStringList({"2024", "2023"}));
+        QCOMPARE(names(byYear[0].photos), QStringList({"a.jpg", "b.jpg"}));
+        QCOMPARE(names(byYear[1].photos), QStringList({"c.jpg"}));
+    }
 
-    const QVector<DateSection> byMonth = DateGrouper::buildSections(photos, mode, 1);
+    const QVector<DateSection> byMonth = DateGrouper::buildSections(photos, mode, 2);
     QCOMPARE(headers(byMonth), QStringList({"March 2024", "December 2023"}));
     QCOMPARE(names(byMonth[0].photos), QStringList({"a.jpg", "b.jpg"}));
 
-    const QVector<DateSection> byDay = DateGrouper::buildSections(photos, mode, 2);
-    QCOMPARE(headers(byDay), QStringList({"Tuesday, March 5, 2024", "Monday, March 4, 2024",
-                                          "Sunday, December 31, 2023"}));
-    QCOMPARE(names(byDay[1].photos), QStringList({"a.jpg"}));
-    const QVector<DateSection> byDay3 = DateGrouper::buildSections(photos, mode, 3);
-    QCOMPARE(headers(byDay3), headers(byDay));
-    QCOMPARE(names(byDay3[0].photos), names(byDay[0].photos));
-    QCOMPARE(names(byDay3[1].photos), names(byDay[1].photos));
-    QCOMPARE(names(byDay3[2].photos), names(byDay[2].photos));
+    for (int zoom : {3, 4}) {
+        const QVector<DateSection> byDay = DateGrouper::buildSections(photos, mode, zoom);
+        QCOMPARE(headers(byDay), QStringList({"Tuesday, March 5, 2024", "Monday, March 4, 2024",
+                                              "Sunday, December 31, 2023"}));
+        QCOMPARE(names(byDay[1].photos), QStringList({"a.jpg"}));
+    }
 }
 
 void TestGridLayout::dateTakenGroupingFallsBackToModifiedTime()
@@ -215,13 +239,14 @@ void TestGridLayout::dateTakenGroupingFallsBackToModifiedTime()
         photo(QStringLiteral("taken.jpg"), 1.0, 1, millis(2024, 3, 4)),
         photo(QStringLiteral("undated.jpg"), 1.0, millis(2022, 1, 15)),
     };
-    const QStringList descendingHeaders[4] = {
+    const QStringList descendingHeaders[5] = {
+        {"2024", "2022"},
         {"2024", "2022"},
         {"March 2024", "January 2022"},
         {"Monday, March 4, 2024", "Saturday, January 15, 2022"},
         {"Monday, March 4, 2024", "Saturday, January 15, 2022"},
     };
-    for (int zoom = 0; zoom <= 3; zoom++) {
+    for (int zoom = 0; zoom <= ZoomLevels::Max; zoom++) {
         const QVector<DateSection> descending = DateGrouper::buildSections(
             photos, {SortField::DateTaken, SortOrder::Descending}, zoom);
         QCOMPARE(headers(descending), descendingHeaders[zoom]);
@@ -243,7 +268,7 @@ void TestGridLayout::datedAndUndatedPhotosShareGroupsByEffectiveDate()
         photo(QStringLiteral("undated.jpg"), 1.0, millis(2024, 3, 4, 18)),
     };
     const QVector<DateSection> sections =
-        DateGrouper::buildSections(photos, {SortField::DateTaken, SortOrder::Descending}, 2);
+        DateGrouper::buildSections(photos, {SortField::DateTaken, SortOrder::Descending}, 3);
     QCOMPARE(sections.size(), 1);
     QCOMPARE(sections[0].header, QStringLiteral("Monday, March 4, 2024"));
     QCOMPARE(names(sections[0].photos), QStringList({"dated.jpg", "undated.jpg"}));
@@ -271,7 +296,7 @@ void TestGridLayout::nonDateSortGroupsByModifiedTimeAndKeepsSortOrder()
 
 void TestGridLayout::emptyListMakesNoSections()
 {
-    QVERIFY(DateGrouper::buildSections({}, SortMode(), 1).isEmpty());
+    QVERIFY(DateGrouper::buildSections({}, SortMode(), 2).isEmpty());
 }
 
 void TestGridLayout::labelsMatchFallbacksAndWeekdays()
@@ -302,7 +327,7 @@ void TestGridLayout::allZoomsKeepEqualRowHeightsAndNaturalTileRatios()
     }
     for (double width : {400.0, 1000.0}) {
         double previousHeight = 0.0;
-        for (int zoom = 0; zoom <= 3; zoom++) {
+        for (int zoom = 0; zoom <= ZoomLevels::Max; zoom++) {
             const double height = ZoomLevels::rowHeight(zoom, width);
             QVERIFY(height > previousHeight);
             previousHeight = height;
@@ -465,6 +490,248 @@ void TestGridLayout::displayRatioSwapsOnOddTurns()
     QVERIFY(qAbs(displayAspectRatio(1.5, -1) - 1.0 / 1.5) < 1e-9);
     QVERIFY(qAbs(displayAspectRatio(0.0, 0) - 1.0) < 1e-9);
     QVERIFY(qAbs(displayAspectRatio(std::numeric_limits<double>::quiet_NaN(), 1) - 1.0) < 1e-9);
+}
+
+void TestGridLayout::timelineBinarySearchFindsEntriesAndGaps()
+{
+    const QVector<DateSection> sections = {
+        {QStringLiteral("A"),
+         {photo(QStringLiteral("a.jpg")), photo(QStringLiteral("b.jpg")),
+          photo(QStringLiteral("c.jpg"))}},
+        {QStringLiteral("B"), {photo(QStringLiteral("d.jpg"))}},
+    };
+    const GridLayout layout = JustifiedLayout::build(
+        sections, 400.0, 100.0, [](const PhotoItem &p) { return p.aspectRatio; });
+    QCOMPARE(layout.entries.size(), 4);
+    // header 0..46, row 46..148, header 148..194, row 194..296.
+    QCOMPARE(Timeline::lastIndexAtOrBefore(layout, -5.0), 0);
+    QCOMPARE(Timeline::lastIndexAtOrBefore(layout, 0.0), 0);
+    QCOMPARE(Timeline::lastIndexAtOrBefore(layout, 45.9), 0);
+    QCOMPARE(Timeline::lastIndexAtOrBefore(layout, 46.0), 1);
+    QCOMPARE(Timeline::lastIndexAtOrBefore(layout, 147.9), 1);
+    QCOMPARE(Timeline::lastIndexAtOrBefore(layout, 148.0), 2);
+    QCOMPARE(Timeline::lastIndexAtOrBefore(layout, 193.9), 2);
+    QCOMPARE(Timeline::lastIndexAtOrBefore(layout, 194.0), 3);
+    QCOMPARE(Timeline::lastIndexAtOrBefore(layout, 99999.0), 3);
+
+    const GridLayout empty = JustifiedLayout::build(
+        {}, 400.0, 100.0, [](const PhotoItem &) { return 1.0; });
+    QCOMPARE(Timeline::lastIndexAtOrBefore(empty, 10.0), -1);
+}
+
+static QVector<DateSection> manySections(int count, int photosPerSection = 1)
+{
+    QVector<DateSection> out;
+    for (int s = 0; s < count; s++) {
+        QVector<PhotoItem> items;
+        for (int i = 0; i < photosPerSection; i++) {
+            items.push_back(photo(QStringLiteral("%1-%2.jpg").arg(s).arg(i)));
+        }
+        out.push_back({QStringLiteral("Day %1").arg(s), items});
+    }
+    return out;
+}
+
+void TestGridLayout::dateIndicatorTracksViewportCenter()
+{
+    const QVector<DateSection> sections = manySections(100);
+    const GridLayout layout = JustifiedLayout::build(
+        sections, 400.0, 200.0, [](const PhotoItem &p) { return p.aspectRatio; });
+    // Each section: header 46 + row 202 = 248.
+    QVERIFY(qAbs(layout.entries[2].start - 248.0) < 0.001);
+    QVERIFY(qAbs(layout.entries[3].start - 294.0) < 0.001);
+    QCOMPARE(DateIndicator::activeSectionIndex(layout, 0.0, 100.0), 0);
+    QCOMPARE(DateIndicator::activeSectionIndex(layout, 0.0, 500.0), 1);
+    QCOMPARE(DateIndicator::activeLabel(layout, sections, 0.0, 500.0), QStringLiteral("Day 1"));
+    QCOMPARE(DateIndicator::activeSectionIndex(layout, 2480.0 - 150.0, 300.0), 10);
+    QCOMPARE(DateIndicator::activeSectionIndex(layout, 1000000.0, 300.0), 99);
+    QCOMPARE(DateIndicator::activeLabel(layout, sections, 1000000.0, 300.0), QStringLiteral("Day 99"));
+}
+
+void TestGridLayout::dateIndicatorIsMissingForEmptyLayout()
+{
+    const GridLayout layout = JustifiedLayout::build(
+        {}, 400.0, 100.0, [](const PhotoItem &) { return 1.0; });
+    QCOMPARE(DateIndicator::activeSectionIndex(layout, 0.0, 800.0), -1);
+    QVERIFY(DateIndicator::activeLabel(layout, {}, 0.0, 800.0).isEmpty());
+}
+
+void TestGridLayout::dateIndicatorHandlesRowAndHeaderEntries()
+{
+    const QVector<DateSection> sections = manySections(2);
+    const GridLayout layout = JustifiedLayout::build(
+        sections, 400.0, 100.0, [](const PhotoItem &p) { return p.aspectRatio; });
+    QCOMPARE(DateIndicator::activeSectionIndex(layout, 0.0, 0.0), 0);
+    QCOMPARE(DateIndicator::activeSectionIndex(layout, -100.0, 0.0), 0);
+    QCOMPARE(DateIndicator::activeSectionIndex(layout, 100.0, 0.0), 0);
+    QCOMPARE(DateIndicator::activeSectionIndex(layout, 150.0, 0.0), 1);
+    QCOMPARE(DateIndicator::activeSectionIndex(layout, 200.0, 0.0), 1);
+    QVERIFY(DateIndicator::activeLabel(layout, {}, 0.0, 0.0).isEmpty());
+}
+
+void TestGridLayout::gridAnchorKeepsTimelineRegionVisible()
+{
+    const QVector<DateSection> sections = manySections(100);
+    const GridLayout zoomedIn = JustifiedLayout::build(
+        sections, 400.0, 200.0, [](const PhotoItem &p) { return p.aspectRatio; });
+    const double scroll = 50.0 * (46.0 + 200.0 + 2.0) + 150.0;
+    const auto anchor = GridAnchor::capture(zoomedIn, sections, scroll);
+    QVERIFY(anchor.has_value());
+    QCOMPARE(anchor->path, QStringLiteral("/fixture/50-0.jpg"));
+    QVERIFY(anchor->fraction > 0.0 && anchor->fraction < 1.0);
+
+    const GridLayout zoomedOut = JustifiedLayout::build(
+        sections, 400.0, 80.0, [](const PhotoItem &p) { return p.aspectRatio; });
+    const auto restored = GridAnchor::restoreOffset(zoomedOut, sections, *anchor);
+    QVERIFY(restored.has_value());
+    const double section50Start = 50.0 * (46.0 + 80.0 + 2.0);
+    QVERIFY(*restored > section50Start + 46.0);
+    QVERIFY(*restored < section50Start + 46.0 + 80.0);
+    const int active = DateIndicator::activeSectionIndex(zoomedOut, *restored, 800.0);
+    QVERIFY(active >= 48 && active <= 58);
+}
+
+void TestGridLayout::gridAnchorOnHeaderUsesFirstPhotoOfSection()
+{
+    const QVector<DateSection> sections = manySections(5);
+    const GridLayout layout = JustifiedLayout::build(
+        sections, 400.0, 100.0, [](const PhotoItem &p) { return p.aspectRatio; });
+    const auto anchor = GridAnchor::capture(layout, sections, 150.0);
+    QVERIFY(anchor.has_value());
+    QCOMPARE(anchor->path, QStringLiteral("/fixture/1-0.jpg"));
+    QVERIFY(qAbs(anchor->fraction - 10.0 / 46.0) < 0.001);
+}
+
+void TestGridLayout::gridAnchorReturnsNullWhenNothingMatches()
+{
+    const QVector<DateSection> sections = manySections(2);
+    const GridLayout layout = JustifiedLayout::build(
+        sections, 400.0, 100.0, [](const PhotoItem &p) { return p.aspectRatio; });
+    QVERIFY(!GridAnchor::capture(layout, {}, 0.0).has_value());
+    QVERIFY(!GridAnchor::restoreOffset(layout, sections,
+                                       ZoomAnchor{QStringLiteral("/missing.jpg"), 0.0})
+                 .has_value());
+    const GridLayout empty = JustifiedLayout::build(
+        {}, 400.0, 100.0, [](const PhotoItem &) { return 1.0; });
+    QVERIFY(!GridAnchor::capture(empty, sections, 0.0).has_value());
+}
+
+void TestGridLayout::gridAnchorWorksWithMultipleRowsPerSection()
+{
+    const QVector<DateSection> sections = {
+        {QStringLiteral("Day 0"),
+         {photo(QStringLiteral("a0.jpg")), photo(QStringLiteral("a1.jpg")),
+          photo(QStringLiteral("a2.jpg")), photo(QStringLiteral("a3.jpg")),
+          photo(QStringLiteral("a4.jpg")), photo(QStringLiteral("a5.jpg")),
+          photo(QStringLiteral("a6.jpg"))}},
+    };
+    const GridLayout layout = JustifiedLayout::build(
+        sections, 400.0, 100.0, [](const PhotoItem &p) { return p.aspectRatio; });
+    QCOMPARE(layout.rowsBySection[0].size(), 3);
+    // Header 46 + row 102 + row 102 = 250: row 2 holds the last photo.
+    const auto anchor = GridAnchor::capture(layout, sections, 250.0 + 30.0);
+    QVERIFY(anchor.has_value());
+    QCOMPARE(anchor->path, QStringLiteral("/fixture/a6.jpg"));
+
+    const GridLayout wider = JustifiedLayout::build(
+        sections, 800.0, 100.0, [](const PhotoItem &p) { return p.aspectRatio; });
+    QCOMPARE(wider.rowsBySection[0].size(), 1);
+    const auto restored = GridAnchor::restoreOffset(wider, sections, *anchor);
+    QVERIFY(restored.has_value());
+    QVERIFY(qAbs(*restored - (46.0 + anchor->fraction * 100.0 - 8.0)) < 0.01);
+    const TimelineEntry &rowEntry = wider.entries[1];
+    QCOMPARE(rowEntry.rowIndex, 0);
+    QVERIFY(qAbs((*restored - rowEntry.start) - (anchor->fraction * 100.0 - 8.0)) < 0.01);
+}
+
+void TestGridLayout::largeTimelineOnlyRequestsNearbyThumbnails()
+{
+    const QVector<DateSection> sections = manySections(2000, 9);
+    const GridLayout layout = JustifiedLayout::build(
+        sections, 800.0, 120.0, [](const PhotoItem &p) { return p.aspectRatio; });
+    // Width 800 leaves 796; 6 square tiles per row; 9 photos make 2 rows.
+    QCOMPARE(layout.rowsBySection[0].size(), 2);
+    QVERIFY(qAbs(layout.entries[3].start - 290.0) < 0.001);
+
+    const QVector<PhotoItem> initial =
+        VisibleItemsPlanner::visiblePhotos(layout, 0.0, 600.0);
+    QVERIFY(!initial.isEmpty());
+    QVERIFY2(initial.size() < 100, qPrintable(QString::number(initial.size())));
+    for (const PhotoItem &p : initial)
+        QVERIFY(!p.path.startsWith(QStringLiteral("/fixture/1999/")));
+
+    const QVector<PhotoItem> afterScroll =
+        VisibleItemsPlanner::visiblePhotos(layout, 1200.0, 600.0);
+    QVERIFY(!afterScroll.isEmpty());
+    QVERIFY2(afterScroll.size() < 150, qPrintable(QString::number(afterScroll.size())));
+    for (const PhotoItem &p : afterScroll) {
+        QVERIFY(!p.path.startsWith(QStringLiteral("/fixture/0/")));
+        QVERIFY(!p.path.startsWith(QStringLiteral("/fixture/1999/")));
+    }
+    QSet<QString> allRequested;
+    for (const PhotoItem &p : initial)
+        allRequested.insert(p.path);
+    for (const PhotoItem &p : afterScroll)
+        allRequested.insert(p.path);
+    QVERIFY(allRequested.size() < 200);
+
+    const VisibleItemsPlanner::EntryRange range =
+        VisibleItemsPlanner::visibleEntryRange(layout, 290.0 * 1000.0, 600.0, 0.0);
+    QVERIFY(range.isValid());
+    const QVector<PhotoItem> middle =
+        VisibleItemsPlanner::photosForEntries(layout, range.first, range.last);
+    QVERIFY(!middle.isEmpty());
+    QVERIFY(middle.size() < 100);
+    for (const PhotoItem &p : middle)
+        QVERIFY(!p.path.startsWith(QStringLiteral("/fixture/0/")));
+}
+
+void TestGridLayout::visibleEntryRangeIsEmptyForEmptyLayout()
+{
+    const GridLayout layout = JustifiedLayout::build(
+        {}, 400.0, 100.0, [](const PhotoItem &) { return 1.0; });
+    QVERIFY(!VisibleItemsPlanner::visibleEntryRange(layout, 0.0, 800.0).isValid());
+    QVERIFY(VisibleItemsPlanner::visiblePhotos(layout, 0.0, 800.0).isEmpty());
+    const QVector<DateSection> sections = manySections(1);
+    const GridLayout one = JustifiedLayout::build(
+        sections, 400.0, 100.0, [](const PhotoItem &p) { return p.aspectRatio; });
+    QVERIFY(!VisibleItemsPlanner::visibleEntryRange(one, 100000.0, 100.0).isValid());
+}
+
+void TestGridLayout::photosForEntriesSkipsHeadersAndClampsRange()
+{
+    const QVector<DateSection> sections = {
+        {QStringLiteral("Day 0"), {photo(QStringLiteral("a.jpg")), photo(QStringLiteral("b.jpg"))}},
+        {QStringLiteral("Empty"), {}},
+    };
+    const GridLayout layout = JustifiedLayout::build(
+        sections, 400.0, 100.0, [](const PhotoItem &p) { return p.aspectRatio; });
+    QCOMPARE(layout.entries.size(), 3);
+    QVERIFY(VisibleItemsPlanner::photosForEntries(layout, 0, 0).isEmpty());
+    QCOMPARE(names(VisibleItemsPlanner::photosForEntries(layout, 1, 2)),
+             QStringList({"a.jpg", "b.jpg"}));
+    QCOMPARE(names(VisibleItemsPlanner::photosForEntries(layout, -10, 1000)),
+             QStringList({"a.jpg", "b.jpg"}));
+    QVERIFY(VisibleItemsPlanner::photosForEntries(layout, 2, 1).isEmpty());
+}
+
+void TestGridLayout::visibleEntryRangeUsesInclusiveEdgesAndMargin()
+{
+    const QVector<DateSection> sections = manySections(2);
+    const GridLayout layout = JustifiedLayout::build(
+        sections, 400.0, 100.0, [](const PhotoItem &p) { return p.aspectRatio; });
+    VisibleItemsPlanner::EntryRange range =
+        VisibleItemsPlanner::visibleEntryRange(layout, 0.0, 100.0, 0.0);
+    QVERIFY(range.isValid());
+    QCOMPARE(range.first, 0);
+    QCOMPARE(range.last, 1);
+    range = VisibleItemsPlanner::visibleEntryRange(layout, 0.0, 46.0, 0.0);
+    QCOMPARE(range.first, 0);
+    QCOMPARE(range.last, 1);
+    QVERIFY(!VisibleItemsPlanner::visibleEntryRange(layout, -100.0, 0.0, 0.0).isValid());
+    range = VisibleItemsPlanner::visibleEntryRange(layout, 100.0, 100.0, 100.0);
+    QCOMPARE(range.first, 0);
+    QCOMPARE(range.last, 3);
 }
 
 QTEST_MAIN(TestGridLayout)

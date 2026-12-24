@@ -1,6 +1,7 @@
 #pragma once
 
 #include "database.h"
+#include "nativecache.h"
 #include "scanner.h"
 
 #include <QFutureWatcher>
@@ -17,7 +18,8 @@ class LibraryModel : public QObject {
 public:
     using ScanFunction = std::function<QVector<PhotoItem>(const QString &root, bool showHidden)>;
 
-    explicit LibraryModel(Database *db, ScanFunction scan = {}, QObject *parent = nullptr);
+    explicit LibraryModel(Database *db, ScanFunction scan = {}, QObject *parent = nullptr,
+                          NativeCache *nativeCache = nullptr);
     ~LibraryModel() override;
 
     QVector<PhotoItem> photos() const { return m_photos; }
@@ -42,11 +44,13 @@ signals:
     void scanningChanged(bool scanning);
 
 private:
-    void startScan(const QString &root, bool showHidden);
+    void startScan(const QString &root, bool showHidden, const QVector<CachedPhoto> &cachedRows);
     void onScanFinished();
 
     Database *m_db = nullptr;
     ScanFunction m_scan;
+    NativeCache *m_nativeCache = nullptr;
+    std::shared_ptr<QVector<QPair<QString, NativeCacheEntry>>> m_pendingGpsRows;
     QFutureWatcher<QVector<PhotoItem>> m_watcher;
     QVector<PhotoItem> m_photos;
     bool m_scanning = false;

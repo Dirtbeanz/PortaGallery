@@ -17,6 +17,8 @@ data class GalleryConfig(
     val showHiddenFolders: Boolean = false,
     val themeMode: String = "system",
     val accentColor: String = "blue",
+    val albumLayout: String = "grid",
+    val collectionLayout: String = "grid",
 ) {
     val hasLibrary: Boolean
         get() = !libraryPath.isNullOrBlank()
@@ -39,6 +41,8 @@ class ConfigStore(private val file: File) {
             showHiddenFolders = showHidden,
             themeMode = themeMode,
             accentColor = accentColor,
+            albumLayout = layoutValue(root, "albumLayout", "grid"),
+            collectionLayout = layoutValue(root, "collectionLayout", "grid"),
         )
     }
 
@@ -64,6 +68,23 @@ class ConfigStore(private val file: File) {
         val root = loadObject().toMutableMap()
         root["accentColor"] = JsonPrimitive(value)
         writeObject(JsonObject(root))
+    }
+
+    fun saveAlbumLayout(value: String) {
+        val root = loadObject().toMutableMap()
+        root["albumLayout"] = JsonPrimitive(if (value == "list") "list" else "grid")
+        writeObject(JsonObject(root))
+    }
+
+    fun saveCollectionLayout(value: String) {
+        val root = loadObject().toMutableMap()
+        root["collectionLayout"] = JsonPrimitive(if (value == "list") "list" else "grid")
+        writeObject(JsonObject(root))
+    }
+
+    private fun layoutValue(root: JsonObject, key: String, fallback: String): String {
+        val value = (root[key] as? JsonPrimitive)?.contentOrNull
+        return if (value == "list" || value == "grid") value else fallback
     }
 
     private fun loadObject(): JsonObject {

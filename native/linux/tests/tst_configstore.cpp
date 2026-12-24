@@ -15,6 +15,8 @@ private slots:
     void savesAndLoadsAndKeepsUnknownKeys();
     void savesAndLoadsThemeAndAccent();
     void loadsThemeAndAccentFromFile();
+    void savesAndLoadsAlbumAndCollectionLayout();
+    void layoutDefaultsToListAndIgnoresUnknownValues();
     void missingLibraryFolderIsNotConfigured();
 };
 
@@ -29,6 +31,8 @@ void TestConfigStore::missingFileGivesDefaults()
     QVERIFY(!store.showHiddenFolders);
     QCOMPARE(store.theme, QStringLiteral("system"));
     QCOMPARE(store.accentColor, QStringLiteral("blue"));
+    QCOMPARE(store.albumLayout, QStringLiteral("list"));
+    QCOMPARE(store.collectionLayout, QStringLiteral("list"));
 }
 
 void TestConfigStore::savesAndLoadsAndKeepsUnknownKeys()
@@ -100,6 +104,51 @@ void TestConfigStore::loadsThemeAndAccentFromFile()
     store.load();
     QCOMPARE(store.theme, QStringLiteral("light"));
     QCOMPARE(store.accentColor, QStringLiteral("amber"));
+}
+
+void TestConfigStore::savesAndLoadsAlbumAndCollectionLayout()
+{
+    QTemporaryDir temp;
+    const QString path = QDir(temp.path()).filePath("config.json");
+    {
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(R"({"futureKey":42})");
+    }
+    ConfigStore store(path);
+    store.load();
+    QVERIFY(store.saveAlbumLayout(QStringLiteral("grid")));
+    QVERIFY(store.saveCollectionLayout(QStringLiteral("grid")));
+
+    ConfigStore again(path);
+    again.load();
+    QCOMPARE(again.albumLayout, QStringLiteral("grid"));
+    QCOMPARE(again.collectionLayout, QStringLiteral("grid"));
+
+    QFile f(path);
+    QVERIFY(f.open(QIODevice::ReadOnly));
+    const QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
+    QCOMPARE(obj.value(QStringLiteral("albumLayout")).toString(), QStringLiteral("grid"));
+    QCOMPARE(obj.value(QStringLiteral("collectionLayout")).toString(), QStringLiteral("grid"));
+    QCOMPARE(obj.value(QStringLiteral("futureKey")).toInt(), 42);
+
+    QVERIFY(store.saveAlbumLayout(QStringLiteral("weird")));
+    QCOMPARE(store.albumLayout, QStringLiteral("list"));
+}
+
+void TestConfigStore::layoutDefaultsToListAndIgnoresUnknownValues()
+{
+    QTemporaryDir temp;
+    const QString path = QDir(temp.path()).filePath("config.json");
+    {
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(R"({"albumLayout":"mosaic","collectionLayout":"grid"})");
+    }
+    ConfigStore store(path);
+    store.load();
+    QCOMPARE(store.albumLayout, QStringLiteral("list"));
+    QCOMPARE(store.collectionLayout, QStringLiteral("grid"));
 }
 
 void TestConfigStore::missingLibraryFolderIsNotConfigured()

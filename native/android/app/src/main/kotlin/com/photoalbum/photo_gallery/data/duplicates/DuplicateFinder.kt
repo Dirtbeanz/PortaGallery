@@ -50,6 +50,17 @@ object DuplicateFinder {
     fun findDuplicates(
         photos: List<PhotoItem>,
         onProgress: (scanned: Int, total: Int) -> Unit = { _, _ -> },
+    ): List<List<PhotoItem>> = findDuplicates(photos, onProgress, null, null)
+
+    /**
+     * [lookup] may return a cached signature for an unchanged file; [store]
+     * receives each newly read signature so callers can cache it.
+     */
+    fun findDuplicates(
+        photos: List<PhotoItem>,
+        onProgress: (scanned: Int, total: Int) -> Unit,
+        lookup: ((PhotoItem) -> String?)?,
+        store: ((PhotoItem, String) -> Unit)?,
     ): List<List<PhotoItem>> {
         val bySize = LinkedHashMap<Long, MutableList<PhotoItem>>()
         for (photo in photos) {
@@ -63,7 +74,12 @@ object DuplicateFinder {
         val byHash = LinkedHashMap<String, MutableList<PhotoItem>>()
         var scanned = 0
         for (photo in candidates) {
-            val sig = signature(photo.path)
+            val cached = lookup?.invoke(photo)
+            val sig = if (cached != null) {
+                cached
+            } else {
+                signature(photo.path)?.also { store?.invoke(photo, it) }
+            }
             if (sig != null) byHash.getOrPut(sig) { mutableListOf() }.add(photo)
             scanned++
             onProgress(scanned, candidates.size)

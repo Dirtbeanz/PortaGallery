@@ -122,9 +122,9 @@ QString DateLabels::sectionLabel(const QString &key)
 
 int DateGrouper::groupLevel(int zoomLevel)
 {
-    if (zoomLevel <= 0)
+    if (zoomLevel <= 1)
         return 0;
-    if (zoomLevel == 1)
+    if (zoomLevel == 2)
         return 1;
     return 2;
 }
@@ -173,7 +173,9 @@ int ZoomLevels::clamp(int level)
 
 double ZoomLevels::rowHeight(int level, double width)
 {
-    static const double baseHeights[] = {56.0, 72.0, 112.0, 170.0};
+    // Five levels with clearer steps. Level 2 keeps the old 72 px default,
+    // level 0 adds a wider overview, and level 4 is a larger close-up.
+    static const double baseHeights[] = {30.0, 48.0, 72.0, 116.0, 200.0};
     const double base = baseHeights[clamp(level)];
     if (width < 600.0)
         return base * 0.7;
@@ -219,6 +221,10 @@ GridLayout JustifiedLayout::build(
     GridLayout layout;
     layout.width = layoutWidth;
     layout.rowHeight = rowHeight;
+    int photoCount = 0;
+    for (const DateSection &section : sections)
+        photoCount += section.photos.size();
+    layout.entryByPhotoPath.reserve(photoCount);
     double offset = 0.0;
     for (int sectionIndex = 0; sectionIndex < sections.size(); sectionIndex++) {
         const QVector<GridRow> rows =
@@ -228,7 +234,10 @@ GridLayout JustifiedLayout::build(
         offset += HeaderHeight;
         for (int rowIndex = 0; rowIndex < rows.size(); rowIndex++) {
             const double entryHeight = rows[rowIndex].height + Spacing;
+            const int entryIndex = layout.entries.size();
             layout.entries.push_back({sectionIndex, rowIndex, offset, entryHeight});
+            for (const GridItem &item : rows[rowIndex].items)
+                layout.entryByPhotoPath.insert(item.photo.path, entryIndex);
             offset += entryHeight;
         }
     }
@@ -241,4 +250,159 @@ double displayAspectRatio(double ratio, int quarterTurns)
     const double safe = std::isfinite(ratio) && ratio > 0.0 ? ratio : 1.0;
     const int turns = ((quarterTurns % 4) + 4) % 4;
     return turns % 2 == 1 ? 1.0 / safe : safe;
+}
+
+int Timeline::lastIndexAtOrBefore(const GridLayout &layout, double y)
+{
+    const int size = layout.entries.size();
+    if (size == 0)
+        return -1;
+    int lo = 0;
+    int hi = size - 1;
+    int index = 0;
+    while (lo <= hi) {
+        const int mid = (lo + hi) / 2;
+        if (layout.entries[mid].start <= y) {
+            index = mid;
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return index;
+}
+
+int DateIndicator::activeSectionIndex(const GridLayout &layout, double scrollOffset,
+                                      double viewportHeight)
+{
+    if (layout.entries.isEmpty())
+        return -1;
+    const double target = scrollOffset + (viewportHeight > 0.0 ? viewportHeight / 2.0 : 0.0);
+    const int index = Timeline::lastIndexAtOrBefore(layout, target);
+    if (index < 0 || index >= layout.entries.size())
+        return -1;
+    const int section = layout.entries[index].sectionIndex;
+    return section >= 0 ? section : -1;
+}
+
+QString DateIndicator::activeLabel(const GridLayout &layout, const QVector<DateSection> &sections,
+                                   double scrollOffset, double viewportHeight)
+{
+    const int index = activeSectionIndex(layout, scrollOffset, viewportHeight);
+    if (index < 0 || index >= sections.size())
+        return QString();
+    return sections[index].header;
+}
+
+std::optional<ZoomAnchor> GridAnchor::capture(const GridLayout &layout,
+                                               const QVector<DateSection> &sections,
+                                               double scrollOffset)
+{
+    if (sections.isEmpty() || layout.entries.isEmpty())
+        return std::nullopt;
+    const double offset = scrollOffset + 8.0;
+    const int index = Timeline::lastIndexAtOrBefore(layout, offset);
+    if (index < 0 || index >= layout.entries.size())
+        return std::nullopt;
+    const TimelineEntry &entry = layout.entries[index];
+    if (entry.sectionIndex < 0 || entry.sectionIndex >= sections.size())
+        return std::nullopt;
+    const DateSection &section = sections[entry.sectionIndex];
+    if (section.photos.isEmpty())
+        return std::nullopt;
+    QString path = section.photos.first().path;
+    if (entry.rowIndex >= 0 && entry.sectionIndex < layout.rowsBySection.size()) {
+        const QVector<GridRow> &rows = layout.rowsBySection[entry.sectionIndex];
+        if (entry.rowIndex < rows.size() && !rows[entry.rowIndex].items.isEmpty())
+            path = rows[entry.rowIndex].items.first().photo.path;
+    }
+    const double fraction = entry.height <= 0.0
+                                ? 0.0
+                                : std::clamp((offset - entry.start) / entry.height, 0.0, 1.0);
+    return ZoomAnchor{path, fraction};
+}
+
+std::optional<double> GridAnchor::restoreOffset(const GridLayout &layout,
+                                                 const QVector<DateSection> &sections,
+                                                 const ZoomAnchor &anchor)
+{
+    if (sections.isEmpty() || layout.rowsBySection.isEmpty())
+        return std::nullopt;
+    const auto it = layout.entryByPhotoPath.constFind(anchor.path);
+    if (it == layout.entryByPhotoPath.cend())
+        return std::nullopt;
+    const int entryIndex = it.value();
+    if (entryIndex < 0 || entryIndex >= layout.entries.size())
+        return std::nullopt;
+    const TimelineEntry &entry = layout.entries[entryIndex];
+    if (entry.rowIndex < 0 || entry.sectionIndex < 0 ||
+        entry.sectionIndex >= layout.rowsBySection.size()) {
+        return std::nullopt;
+    }
+    const QVector<GridRow> &rows = layout.rowsBySection[entry.sectionIndex];
+    if (entry.rowIndex >= rows.size())
+        return std::nullopt;
+    // capture() reads the layout 8 px below the scroll offset; remove it here.
+    return entry.start + anchor.fraction * rows[entry.rowIndex].height - 8.0;
+}
+
+VisibleItemsPlanner::EntryRange VisibleItemsPlanner::visibleEntryRange(const GridLayout &layout,
+                                                                       double scrollOffset,
+                                                                       double viewportHeight,
+                                                                       double cacheMargin)
+{
+    if (layout.entries.isEmpty())
+        return {};
+    const double top = scrollOffset - cacheMargin;
+    const double bottom = scrollOffset + viewportHeight + cacheMargin;
+    if (bottom < layout.entries.first().start)
+        return {};
+    int first = Timeline::lastIndexAtOrBefore(layout, top);
+    if (first < 0)
+        first = 0;
+    if (first < layout.entries.size() &&
+        layout.entries[first].start + layout.entries[first].height < top)
+        first++;
+    if (first >= layout.entries.size())
+        return {};
+    int last = Timeline::lastIndexAtOrBefore(layout, bottom);
+    if (last < first)
+        return {};
+    if (layout.entries[last].start > bottom)
+        return {};
+    return {first, last};
+}
+
+QVector<PhotoItem> VisibleItemsPlanner::photosForEntries(const GridLayout &layout, int firstEntry,
+                                                         int lastEntry)
+{
+    QVector<PhotoItem> out;
+    if (layout.entries.isEmpty() || firstEntry > lastEntry)
+        return out;
+    const int from = std::max(0, firstEntry);
+    const int to = std::min(lastEntry, int(layout.entries.size()) - 1);
+    if (from > to)
+        return out;
+    for (int i = from; i <= to; ++i) {
+        const TimelineEntry &entry = layout.entries[i];
+        if (entry.rowIndex < 0 || entry.sectionIndex < 0 ||
+            entry.sectionIndex >= layout.rowsBySection.size())
+            continue;
+        const QVector<GridRow> &rows = layout.rowsBySection[entry.sectionIndex];
+        if (entry.rowIndex >= rows.size())
+            continue;
+        for (const GridItem &item : rows[entry.rowIndex].items)
+            out.push_back(item.photo);
+    }
+    return out;
+}
+
+QVector<PhotoItem> VisibleItemsPlanner::visiblePhotos(const GridLayout &layout,
+                                                      double scrollOffset, double viewportHeight,
+                                                      double cacheMargin)
+{
+    const EntryRange range = visibleEntryRange(layout, scrollOffset, viewportHeight, cacheMargin);
+    if (!range.isValid())
+        return {};
+    return photosForEntries(layout, range.first, range.last);
 }

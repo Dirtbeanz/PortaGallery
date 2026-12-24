@@ -8,10 +8,13 @@
 #include <QFile>
 #include <QFileInfo>
 #include <algorithm>
+#include <cmath>
 
 Scanner::Scanner(bool showHidden) : m_showHidden(showHidden) {}
 
-QVector<PhotoItem> Scanner::scan(const QString &rootPath) const
+QVector<PhotoItem> Scanner::scan(const QString &rootPath,
+                                 const QHash<QString, PhotoItem> &cached,
+                                 const GpsCallback &onGps) const
 {
     QVector<PhotoItem> out;
     const QDir root(QFileInfo(rootPath).absoluteFilePath());
@@ -46,13 +49,27 @@ QVector<PhotoItem> Scanner::scan(const QString &rootPath) const
             item.sizeBytes = fi.size();
             item.modifiedAtMs = fi.lastModified().toMSecsSinceEpoch();
             item.isVideo = MediaTypes::isVideoPath(name);
-            if (item.isVideo) {
+            const auto old = cached.constFind(item.path);
+            const bool unchanged = old != cached.constEnd() &&
+                                   old->sizeBytes == item.sizeBytes &&
+                                   old->modifiedAtMs == item.modifiedAtMs &&
+                                   old->isVideo == item.isVideo;
+            if (unchanged) {
+                item.dateTakenMs = old->dateTakenMs;
+                item.aspectRatioKnown = old->aspectRatioKnown;
+                if (!item.isVideo && std::isfinite(old->aspectRatio) && old->aspectRatio > 0.0)
+                    item.aspectRatio = old->aspectRatio;
+            } else if (item.isVideo) {
                 item.dateTakenMs = VideoDate::readDateTaken(item.path);
             } else {
-                item.dateTakenMs = Exif::readDateTaken(item.path);
-                const Dimensions dims = Exif::readDimensions(item.path);
-                if (dims.isValid())
-                    item.aspectRatio = double(dims.width) / double(dims.height);
+                const ImageMetadata meta = Exif::readMetadata(item.path);
+                item.dateTakenMs = meta.dateTakenMs;
+                if (meta.dimensions.isValid()) {
+                    item.aspectRatio = double(meta.dimensions.width) / double(meta.dimensions.height);
+                    item.aspectRatioKnown = true;
+                }
+                if (onGps && Gps::isCandidate(name) && !meta.gpsTruncated)
+                    onGps(item, meta.gps);
             }
             out.push_back(item);
         }

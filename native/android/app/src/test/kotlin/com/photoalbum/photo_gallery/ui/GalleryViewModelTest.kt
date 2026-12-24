@@ -191,7 +191,7 @@ class GalleryViewModelTest {
         loadLibrary(first)
         val overridden = first.state.value.photos.single { it.name == "a.jpg" }
         assertEquals(overrideMs, overridden.dateTakenMs)
-        first.setZoom(1)
+        first.setZoom(2)
         assertEquals(listOf("March 2024", "January 2022"), first.state.value.sections.map { it.header })
         assertEquals(listOf("a.jpg"), first.state.value.sections[1].photos.map { it.name })
 
@@ -204,6 +204,33 @@ class GalleryViewModelTest {
     }
 
     @Test
+    fun rescanReusesUnchangedSquarePhotoMetadataFromCache() {
+        val dir = File(libDir, "2024").apply { mkdirs() }
+        val file = File(dir, "square.jpg")
+        file.writeBytes(TestFixtures.jpegWithDateAndDimensions("2024:03:05 09:30:00", 200, 200))
+        configure()
+        val first = createViewModel()
+        loadLibrary(first)
+        val expectedDate = millis(2024, 3, 5, 9, 30)
+        val photo = first.state.value.photos.single()
+        assertEquals(expectedDate, photo.dateTakenMs)
+        assertEquals(1.0, photo.aspectRatio, 0.001)
+        store!!.clear()
+
+        // Same size and modified time, but invalid image bytes. A scan that
+        // reads the file would lose the cached capture date.
+        val modified = file.lastModified()
+        file.writeBytes(ByteArray(file.length().toInt()))
+        file.setLastModified(modified)
+
+        val second = createViewModel()
+        loadLibrary(second)
+        val reused = second.state.value.photos.single()
+        assertEquals(expectedDate, reused.dateTakenMs)
+        assertEquals(1.0, reused.aspectRatio, 0.001)
+    }
+
+    @Test
     fun zoomClampsAndRegroupsSections() {
         writeLibraryFiles()
         configure()
@@ -212,16 +239,25 @@ class GalleryViewModelTest {
 
         vm.setZoom(0)
         assertEquals(listOf("2024"), vm.state.value.sections.map { it.header })
+        vm.setZoom(1)
+        assertEquals(listOf("2024"), vm.state.value.sections.map { it.header })
         vm.setZoom(2)
+        assertEquals(listOf("March 2024"), vm.state.value.sections.map { it.header })
+        assertEquals(3, vm.state.value.sections.single().photos.size)
+        vm.setZoom(3)
         assertEquals(
             listOf("Tuesday, March 5, 2024", "Monday, March 4, 2024"),
             vm.state.value.sections.map { it.header },
         )
         assertEquals(2, vm.state.value.sections[1].photos.size)
-        vm.setZoom(3)
-        assertEquals(3, vm.state.value.zoomLevel)
+        vm.setZoom(4)
+        assertEquals(4, vm.state.value.zoomLevel)
+        assertEquals(
+            listOf("Tuesday, March 5, 2024", "Monday, March 4, 2024"),
+            vm.state.value.sections.map { it.header },
+        )
         vm.setZoom(99)
-        assertEquals(3, vm.state.value.zoomLevel)
+        assertEquals(4, vm.state.value.zoomLevel)
         vm.setZoom(-4)
         assertEquals(0, vm.state.value.zoomLevel)
     }
@@ -364,7 +400,7 @@ class GalleryViewModelTest {
             }
         }
 
-        vm.setZoom(1)
+        vm.setZoom(2)
         val overrideMs = millis(2022, 1, 15, 0, 0)
         vm.setDateTaken(overrideMs)
         assertEquals(overrideMs, vm.state.value.photos.single { it.name == "b.jpg" }.dateTakenMs)
@@ -726,6 +762,53 @@ class GalleryViewModelTest {
     }
 
     @Test
+    fun selectionSelectAllDeselectAllAndCancel() {
+        writeLibraryFiles()
+        configure()
+        val vm = createViewModel()
+        loadLibrary(vm)
+        val allPaths = vm.state.value.sections.flatMap { it.photos }.map { it.path }.toSet()
+        assertEquals(3, allPaths.size)
+
+        vm.toggleSelectionMode()
+        assertTrue(vm.state.value.selectionMode)
+        assertTrue(vm.state.value.selectedPaths.isEmpty())
+        vm.selectAll()
+        assertTrue(vm.state.value.selectionMode)
+        assertEquals(allPaths, vm.state.value.selectedPaths)
+        vm.deselectAll()
+        assertTrue(vm.state.value.selectionMode)
+        assertTrue(vm.state.value.selectedPaths.isEmpty())
+        vm.toggleSelected(allPaths.first())
+        vm.clearSelection()
+        assertFalse(vm.state.value.selectionMode)
+        assertTrue(vm.state.value.selectedPaths.isEmpty())
+    }
+
+    @Test
+    fun albumAndCollectionLayoutsPersistInConfig() {
+        writeLibraryFiles()
+        configure()
+        val vm = createViewModel()
+        loadLibrary(vm)
+        assertEquals("grid", vm.state.value.albumLayout)
+        assertEquals("grid", vm.state.value.collectionLayout)
+
+        vm.setAlbumLayout("list")
+        vm.setCollectionLayout("list")
+        waitUntil {
+            val config = ConfigStore(File(app.filesDir, AppFiles.CONFIG_FILE)).load()
+            vm.state.value.albumLayout == "list" && vm.state.value.collectionLayout == "list" &&
+                config.albumLayout == "list" && config.collectionLayout == "list"
+        }
+        store!!.clear()
+        val vm2 = createViewModel()
+        loadLibrary(vm2)
+        assertEquals("list", vm2.state.value.albumLayout)
+        assertEquals("list", vm2.state.value.collectionLayout)
+    }
+
+    @Test
     fun bulkSelectionChangesFavoritesAndCollections() {
         writeLibraryFiles()
         configure()
@@ -1019,6 +1102,54 @@ class GalleryViewModelTest {
         assertTrue(vm.state.value.sections.isEmpty())
         vm.openViewer(point.photo)
         assertEquals("gps.jpg", vm.viewer.value!!.photos[vm.viewer.value!!.index].name)
+    }
+
+    @Test
+    fun mapAndDuplicateScansReuseCacheForUnchangedFiles() {
+        writeLibraryFiles()
+        val dir = File(libDir, "2024")
+        val gpsFile = File(dir, "gps.jpg")
+        gpsFile.writeBytes(TestFixtures.jpegWithMetadata(lat = 48.8566, lon = 2.3522))
+        val aFile = File(dir, "a.jpg")
+        val aCopyFile = File(dir, "a_copy.jpg")
+        aCopyFile.writeBytes(aFile.readBytes())
+        configure()
+        val vm = createViewModel()
+        loadLibrary(vm)
+
+        vm.loadMapPoints()
+        waitUntil { !vm.state.value.mapScanning && vm.state.value.mapPoints.size == 1 }
+        assertEquals(48.8566, vm.state.value.mapPoints.single().lat, 0.01)
+
+        vm.scanDuplicates()
+        waitUntil { !vm.state.value.duplicatesScanning && vm.state.value.duplicateGroups.size == 1 }
+        val firstGroup = vm.state.value.duplicateGroups.single()
+        assertEquals(setOf("a.jpg", "a_copy.jpg"), firstGroup.map { it.name }.toSet())
+
+        // Change bytes in place without changing size or modified time. A new
+        // file read would lose the GPS point and split the duplicates.
+        fun overwriteKeepingStamp(file: File, fill: Byte) {
+            val size = file.length().toInt()
+            val modified = file.lastModified()
+            file.writeBytes(ByteArray(size) { fill })
+            file.setLastModified(modified)
+        }
+        overwriteKeepingStamp(gpsFile, 0)
+        overwriteKeepingStamp(aFile, 0)
+        overwriteKeepingStamp(aCopyFile, 1)
+
+        vm.loadMapPoints()
+        waitUntil { !vm.state.value.mapScanning && vm.state.value.mapPoints.size == 1 }
+        assertEquals("gps.jpg", vm.state.value.mapPoints.single().photo.name)
+        assertEquals(48.8566, vm.state.value.mapPoints.single().lat, 0.01)
+
+        // A new scan must clear the old groups before returning cached groups.
+        vm.scanDuplicates()
+        waitUntil { !vm.state.value.duplicatesScanning && vm.state.value.duplicateGroups.size == 1 }
+        assertEquals(
+            setOf("a.jpg", "a_copy.jpg"),
+            vm.state.value.duplicateGroups.single().map { it.name }.toSet(),
+        )
     }
 
     @Test

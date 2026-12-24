@@ -34,10 +34,14 @@ add_library(portagallery_core STATIC
     src/librarymodel.cpp
     src/libraryops.h
     src/libraryops.cpp
+    src/mapclusters.h
+    src/mapclusters.cpp
     src/mapprojection.h
     src/mapprojection.cpp
     src/mediatypes.h
     src/mediatypes.cpp
+    src/nativecache.h
+    src/nativecache.cpp
     src/organize.h
     src/organize.cpp
     src/photoinfo.h
@@ -105,8 +109,16 @@ add_qt_test(tst_gps)
 add_qt_test(tst_gridlayout)
 add_qt_test(tst_librarymodel)
 add_qt_test(tst_libraryops)
+add_qt_test(tst_mapclusters)
 add_qt_test(tst_mapprojection)
+add_qt_test(tst_nativecache)
 add_qt_test(tst_organize)
+add_qt_test(tst_performance)
+qt_add_executable(tst_photogrid tests/tst_photogrid.cpp src/photogridview.cpp src/theme.cpp)
+target_include_directories(tst_photogrid PRIVATE tests)
+target_link_libraries(tst_photogrid PRIVATE portagallery_core Qt6::Widgets Qt6::Test)
+add_test(NAME tst_photogrid COMMAND tst_photogrid)
+set_tests_properties(tst_photogrid PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_qt_test(tst_photoinfo)
 add_qt_test(tst_report)
 add_qt_test(tst_scanner)

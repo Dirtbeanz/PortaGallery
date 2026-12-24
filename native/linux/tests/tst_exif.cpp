@@ -18,6 +18,7 @@ private slots:
     void rejectsBadHeicDates();
     void readsHeicDimensions();
     void readsRawTiffDimensions();
+    void readsGpsInMetadata();
 };
 
 static qint64 localMs(int y, int mo, int d, int h, int mi, int s)
@@ -276,6 +277,24 @@ void TestExif::readsRawTiffDimensions()
     const QString plain = writeBytes(temp.path(), "plain.png", QByteArray("\x89PNG\r\n\x1a\n", 8));
     QVERIFY(!Exif::readDimensions(plain).isValid());
     QVERIFY(!Exif::readDimensions(QDir(temp.path()).filePath("missing.dng")).isValid());
+}
+
+void TestExif::readsGpsInMetadata()
+{
+    QTemporaryDir temp;
+    const QString path = writeBytes(temp.path(), "gps.jpg",
+                                    TestData::buildJpegHeader(TestData::gpsTiff(), 300, 200));
+    const ImageMetadata meta = Exif::readMetadata(path);
+    QVERIFY(meta.gps.has_value());
+    QVERIFY(qAbs(meta.gps->lat - 48.8566) < 0.001);
+    QVERIFY(qAbs(meta.gps->lon - 2.3522) < 0.001);
+    QVERIFY(!meta.gpsTruncated);
+    QVERIFY(Exif::parseJpegGps(TestData::buildJpegHeader(TestData::gpsTiff(true), 300, 200)).has_value());
+
+    const QString plain = writeBytes(temp.path(), "plain.jpg", TestData::solidJpeg(30, 20));
+    const ImageMetadata plainMeta = Exif::readMetadata(plain);
+    QVERIFY(!plainMeta.gps.has_value());
+    QVERIFY(!plainMeta.gpsTruncated);
 }
 
 QTEST_MAIN(TestExif)
