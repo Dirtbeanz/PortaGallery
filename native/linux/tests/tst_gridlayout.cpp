@@ -47,6 +47,9 @@ private slots:
     void gridAnchorOnHeaderUsesFirstPhotoOfSection();
     void gridAnchorReturnsNullWhenNothingMatches();
     void gridAnchorWorksWithMultipleRowsPerSection();
+    void gridAnchorFallsBackToNextPhotoWhenAnchorIsGone();
+    void gridAnchorRoundTripsAtTopAndHeader();
+    void gridAnchorLargeDeleteUsesSectionFallback();
     void largeTimelineOnlyRequestsNearbyThumbnails();
     void visibleEntryRangeIsEmptyForEmptyLayout();
     void photosForEntriesSkipsHeadersAndClampsRange();
@@ -642,6 +645,107 @@ void TestGridLayout::gridAnchorWorksWithMultipleRowsPerSection()
     const TimelineEntry &rowEntry = wider.entries[1];
     QCOMPARE(rowEntry.rowIndex, 0);
     QVERIFY(qAbs((*restored - rowEntry.start) - (anchor->fraction * 100.0 - 8.0)) < 0.01);
+}
+
+void TestGridLayout::gridAnchorFallsBackToNextPhotoWhenAnchorIsGone()
+{
+    const QVector<DateSection> sections = {
+        {QStringLiteral("Day 0"),
+         {photo(QStringLiteral("a.jpg")), photo(QStringLiteral("b.jpg")),
+          photo(QStringLiteral("c.jpg"))}},
+        {QStringLiteral("Day 1"), {photo(QStringLiteral("d.jpg")), photo(QStringLiteral("e.jpg"))}},
+    };
+    const GridLayout layout = JustifiedLayout::build(
+        sections, 400.0, 100.0, [](const PhotoItem &p) { return p.aspectRatio; });
+    // Row 0 holds a, b, c and starts after the 46 px header.
+    const auto anchor = GridAnchor::capture(layout, sections, 46.0 + 20.0);
+    QVERIFY(anchor.has_value());
+    QCOMPARE(anchor->path, QStringLiteral("/fixture/a.jpg"));
+    QCOMPARE(anchor->fallbackPaths.value(0), QStringLiteral("/fixture/b.jpg"));
+    QCOMPARE(anchor->fallbackPaths.value(1), QStringLiteral("/fixture/c.jpg"));
+
+    // Delete a and b. The restore must use c, not jump to the top.
+    QVector<DateSection> updated = sections;
+    updated[0].photos.erase(
+        std::remove_if(updated[0].photos.begin(), updated[0].photos.end(),
+                       [](const PhotoItem &p) {
+                           return p.name == QStringLiteral("a.jpg") ||
+                                  p.name == QStringLiteral("b.jpg");
+                       }),
+        updated[0].photos.end());
+    const GridLayout rebuilt = JustifiedLayout::build(
+        updated, 400.0, 100.0, [](const PhotoItem &p) { return p.aspectRatio; });
+    const auto restored = GridAnchor::restoreOffset(rebuilt, updated, *anchor);
+    QVERIFY(restored.has_value());
+    QVERIFY2(qAbs(*restored - (46.0 - 8.0)) < 0.01, qPrintable(QString::number(*restored)));
+}
+
+void TestGridLayout::gridAnchorRoundTripsAtTopAndHeader()
+{
+    const QVector<DateSection> sections = manySections(5);
+    const GridLayout layout = JustifiedLayout::build(
+        sections, 400.0, 100.0, [](const PhotoItem &p) { return p.aspectRatio; });
+    const auto top = GridAnchor::capture(layout, sections, 0.0);
+    QVERIFY(top.has_value());
+    QVERIFY(top->inHeader);
+    QCOMPARE(top->path, QStringLiteral("/fixture/0-0.jpg"));
+    const auto topRestored = GridAnchor::restoreOffset(layout, sections, *top);
+    QVERIFY(topRestored.has_value());
+    QVERIFY2(qAbs(*topRestored) < 0.01, qPrintable(QString::number(*topRestored)));
+
+    const auto header = GridAnchor::capture(layout, sections, 20.0);
+    QVERIFY(header.has_value());
+    QVERIFY(header->inHeader);
+    const auto headerRestored = GridAnchor::restoreOffset(layout, sections, *header);
+    QVERIFY(headerRestored.has_value());
+    QVERIFY2(qAbs(*headerRestored - 20.0) < 0.01, qPrintable(QString::number(*headerRestored)));
+
+    const GridLayout zoomed = JustifiedLayout::build(
+        sections, 400.0, 200.0, [](const PhotoItem &p) { return p.aspectRatio; });
+    const auto headerZoomed = GridAnchor::restoreOffset(zoomed, sections, *header);
+    QVERIFY(headerZoomed.has_value());
+    QVERIFY2(qAbs(*headerZoomed - 20.0) < 0.01, qPrintable(QString::number(*headerZoomed)));
+
+    const auto row = GridAnchor::capture(layout, sections, 60.0);
+    QVERIFY(row.has_value());
+    QVERIFY(!row->inHeader);
+    const auto rowRestored = GridAnchor::restoreOffset(layout, sections, *row);
+    QVERIFY(rowRestored.has_value());
+    QVERIFY2(qAbs(*rowRestored - 60.0) < 0.01, qPrintable(QString::number(*rowRestored)));
+    const auto rowZoomed = GridAnchor::restoreOffset(zoomed, sections, *row);
+    QVERIFY(rowZoomed.has_value());
+    // Row 0 starts at 46 and is 100 high; 8 below scroll 60 is 22 px into it.
+    const double expectedZoom = 46.0 + 0.22 * 200.0 - 8.0;
+    QVERIFY2(qAbs(*rowZoomed - expectedZoom) < 0.01, qPrintable(QString::number(*rowZoomed)));
+}
+
+void TestGridLayout::gridAnchorLargeDeleteUsesSectionFallback()
+{
+    QVector<PhotoItem> items;
+    for (int i = 0; i < 100; i++)
+        items.push_back(photo(QStringLiteral("p%1.jpg").arg(i)));
+    const QVector<DateSection> sections = {{QStringLiteral("Day 0"), items}};
+    const GridLayout layout = JustifiedLayout::build(
+        sections, 800.0, 100.0, [](const PhotoItem &p) { return p.aspectRatio; });
+    // 7 square tiles per row. Row 2 starts at 46 + 2 * 102 = 250.
+    const auto anchor = GridAnchor::capture(layout, sections, 250.0 + 30.0);
+    QVERIFY(anchor.has_value());
+    QCOMPARE(anchor->path, QStringLiteral("/fixture/p14.jpg"));
+    QCOMPARE(anchor->fallbackPhotoIndex, 14);
+    QCOMPARE(anchor->fallbackPaths.size(), 32);
+
+    QVector<DateSection> removed = sections;
+    removed[0].photos.clear();
+    for (int i = 0; i < 100; i++) {
+        if (i < 14 || i > 46)
+            removed[0].photos.push_back(items[i]);
+    }
+    const GridLayout rebuilt = JustifiedLayout::build(
+        removed, 800.0, 100.0, [](const PhotoItem &p) { return p.aspectRatio; });
+    const auto restored = GridAnchor::restoreOffset(rebuilt, removed, *anchor);
+    QVERIFY(restored.has_value());
+    QVERIFY2(qAbs(*restored - (46.0 + 2.0 * 102.0 - 8.0)) < 0.01,
+             qPrintable(QString::number(*restored)));
 }
 
 void TestGridLayout::largeTimelineOnlyRequestsNearbyThumbnails()

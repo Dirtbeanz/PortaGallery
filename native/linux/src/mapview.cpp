@@ -41,6 +41,8 @@ MapView::MapView(QWidget *parent)
 void MapView::setPoints(const QVector<MapPhoto> &points)
 {
     m_points = points;
+    ++m_pointsRevision;
+    invalidateClusters();
     m_thumbs.clear();
     m_failedThumbs.clear();
     m_requestedKeys.clear();
@@ -54,7 +56,24 @@ void MapView::setPoints(const QVector<MapPhoto> &points)
         m_zoom = 6.0;
         m_focused = true;
     }
-    if (!points.isEmpty())
+    if (!points.isEmpty() && isVisible())
+        requestTiles();
+    update();
+}
+
+void MapView::appendPoints(const QVector<MapPhoto> &points)
+{
+    if (points.isEmpty())
+        return;
+    m_points += points;
+    ++m_pointsRevision;
+    invalidateClusters();
+    if (!m_focused) {
+        m_center = {points.first().lat, points.first().lon};
+        m_zoom = 6.0;
+        m_focused = true;
+    }
+    if (isVisible())
         requestTiles();
     update();
 }
@@ -121,16 +140,35 @@ void MapView::requestTiles()
         requestTile(tile);
 }
 
+void MapView::invalidateClusters()
+{
+    m_clustersValid = false;
+    m_clusterCache.clear();
+}
+
 QVector<MapCluster> MapView::clustersForCurrentView() const
 {
     if (m_points.isEmpty() || width() <= 0 || height() <= 0)
         return {};
-    return MapClusters::build(m_points, m_center, m_zoom, width(), height());
+    const int w = width();
+    const int h = height();
+    if (m_clustersValid && m_clusterPointsRevision == m_pointsRevision &&
+        m_clusterWidth == w && m_clusterHeight == h && m_clusterZoom == m_zoom &&
+        m_clusterCenter.lat == m_center.lat && m_clusterCenter.lon == m_center.lon) {
+        return m_clusterCache;
+    }
+    m_clusterCache = MapClusters::build(m_points, m_center, m_zoom, w, h);
+    m_clustersValid = true;
+    m_clusterPointsRevision = m_pointsRevision;
+    m_clusterWidth = w;
+    m_clusterHeight = h;
+    m_clusterZoom = m_zoom;
+    m_clusterCenter = m_center;
+    return m_clusterCache;
 }
 
-void MapView::scheduleVisibleRequest()
+void MapView::scheduleVisibleRequest(const QVector<MapCluster> &clusters)
 {
-    const QVector<MapCluster> clusters = clustersForCurrentView();
     QStringList keys;
     QVector<PhotoItem> photos;
     QSet<QString> seen;
@@ -234,7 +272,8 @@ void MapView::paintEvent(QPaintEvent *)
     const double w = width();
     const double h = height();
     requestTiles();
-    scheduleVisibleRequest();
+    const QVector<MapCluster> clusters = clustersForCurrentView();
+    scheduleVisibleRequest(clusters);
 
     const QVector<MapTile> tiles = MapProjection::visibleTiles(m_center, m_zoom, w, h);
     for (const MapTile &tile : tiles) {
@@ -246,7 +285,6 @@ void MapView::paintEvent(QPaintEvent *)
     }
 
     painter.setRenderHint(QPainter::Antialiasing);
-    const QVector<MapCluster> clusters = clustersForCurrentView();
     for (int i = clusters.size() - 1; i >= 0; --i) {
         if (clusters[i].count() > 1)
             paintCluster(painter, clusters[i]);

@@ -1,5 +1,7 @@
 package com.photoalbum.photo_gallery.ui
 
+import android.graphics.Bitmap
+import android.graphics.Color
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -7,6 +9,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -26,6 +29,7 @@ import com.photoalbum.photo_gallery.ui.grid.ZoomLevels
 import com.photoalbum.photo_gallery.ui.library.Album
 import com.photoalbum.photo_gallery.ui.library.GalleryTab
 import java.io.File
+import java.io.FileOutputStream
 import kotlin.math.min
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -878,5 +882,33 @@ class GalleryScreenTest {
         compose.onNodeWithText("VIDEO").assertIsDisplayed()
         compose.onNodeWithText("▶").assertIsDisplayed()
         compose.onNodeWithText("…").assertIsDisplayed()
+    }
+
+    @Test
+    fun videoBadgeStaysVisibleWithThumbnail() {
+        val clip = photo("clip.mp4", video = true)
+        val thumb = File.createTempFile("video-thumb", ".png")
+        val bitmap = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(Color.rgb(40, 90, 220))
+        FileOutputStream(thumb).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        try {
+            compose.setContent {
+                PortaGalleryTheme {
+                    GalleryContent(
+                        state(listOf(DateSection("March 2024", listOf(clip)))),
+                        mapOf(clip.path to thumb),
+                        GalleryActions(),
+                    )
+                }
+            }
+            compose.waitForIdle()
+            compose.waitUntil(timeoutMillis = 5_000) {
+                compose.onAllNodesWithContentDescription("clip.mp4")
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("VIDEO").assertIsDisplayed()
+        } finally {
+            thumb.delete()
+        }
     }
 }

@@ -42,6 +42,8 @@ double clampZoom(double zoom);
 double clampLat(double lat);
 double normalizeLon(double lon);
 double worldSize(double zoom);
+/** Web Mercator world position in the unit square at any zoom. */
+ScreenPoint projectNormalized(double lat, double lon);
 ScreenPoint project(double lat, double lon, double zoom);
 GeoCoord unproject(const ScreenPoint &point, double zoom);
 ScreenPoint toScreen(double lat, double lon, const GeoCoord &center, double zoom,

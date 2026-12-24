@@ -36,12 +36,18 @@ object MapProjection {
 
     fun worldSize(zoom: Double): Double = TILE_SIZE * 2.0.pow(zoom)
 
-    fun project(lat: Double, lon: Double, zoom: Double): ScreenPoint {
-        val size = worldSize(zoom)
-        val x = (normalizeLon(lon) + 180.0) / 360.0 * size
+    /** Web Mercator world position in the unit square at any zoom. */
+    fun projectNormalized(lat: Double, lon: Double): ScreenPoint {
+        val x = (normalizeLon(lon) + 180.0) / 360.0
         val rad = Math.toRadians(clampLat(lat))
-        val y = (1.0 - ln(tan(rad) + 1.0 / cos(rad)) / PI) / 2.0 * size
+        val y = (1.0 - ln(tan(rad) + 1.0 / cos(rad)) / PI) / 2.0
         return ScreenPoint(x, y)
+    }
+
+    fun project(lat: Double, lon: Double, zoom: Double): ScreenPoint {
+        val n = projectNormalized(lat, lon)
+        val size = worldSize(zoom)
+        return ScreenPoint(n.x * size, n.y * size)
     }
 
     fun unproject(point: ScreenPoint, zoom: Double): GeoCoord {
@@ -62,9 +68,13 @@ object MapProjection {
         heightPx: Double,
     ): ScreenPoint {
         val z = clampZoom(zoom)
-        val c = project(center.lat, center.lon, z)
-        val p = project(lat, lon, z)
-        return ScreenPoint(p.x - c.x + widthPx / 2.0, p.y - c.y + heightPx / 2.0)
+        val size = worldSize(z)
+        val c = projectNormalized(center.lat, center.lon)
+        val p = projectNormalized(lat, lon)
+        return ScreenPoint(
+            (p.x - c.x) * size + widthPx / 2.0,
+            (p.y - c.y) * size + heightPx / 2.0,
+        )
     }
 
     /** New center after dragging the map content by (dxPx, dyPx). */

@@ -4,6 +4,7 @@
 
 #include <QHash>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 #include <functional>
 #include <optional>
@@ -124,6 +125,13 @@ QString activeLabel(const GridLayout &layout, const QVector<DateSection> &sectio
 struct ZoomAnchor {
     QString path;
     double fraction = 0.0;
+    /// True when the viewport top lies in the section header above the row.
+    bool inHeader = false;
+    /// Last-resort position when the anchor and fallback photos are all gone.
+    int fallbackSectionIndex = -1;
+    int fallbackPhotoIndex = 0;
+    /// Photos after the anchor in timeline order, used when the anchor is gone.
+    QStringList fallbackPaths;
 };
 
 namespace GridAnchor {

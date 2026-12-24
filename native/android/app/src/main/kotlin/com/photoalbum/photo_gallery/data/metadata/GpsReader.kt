@@ -24,4 +24,19 @@ object GpsReader {
         if (lat !in -90.0..90.0 || lon !in -180.0..180.0 || (lat == 0.0 && lon == 0.0)) return null
         return GeoPoint(lat, lon)
     }
+
+    /** Cache text form: empty for no location, otherwise "lat,lon". */
+    fun encode(point: GeoPoint?): String =
+        if (point == null) "" else "${point.lat},${point.lon}"
+
+    fun decode(value: String): GeoPoint? {
+        if (value.isEmpty()) return null
+        val parts = value.split(',')
+        if (parts.size != 2) return null
+        val lat = parts[0].trim().toDoubleOrNull() ?: return null
+        val lon = parts[1].trim().toDoubleOrNull() ?: return null
+        if (!lat.isFinite() || !lon.isFinite()) return null
+        if (lat !in -90.0..90.0 || lon !in -180.0..180.0 || (lat == 0.0 && lon == 0.0)) return null
+        return GeoPoint(lat, lon)
+    }
 }

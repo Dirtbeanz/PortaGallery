@@ -44,7 +44,7 @@ Inside that folder:
 - `config.json`
 - `photo_gallery.db`
 - `thumbnails/`
-- `native_cache.db` (Linux only; see section 3.5)
+- `native_cache.db` (Linux and Android; see section 3.5)
 
 ### 3.2 `config.json`
 
@@ -117,6 +117,8 @@ Compatible JSON object. Keep unknown keys when writing.
   clips), scale to fit 320 px, encode JPEG quality about 70. Linux uses
   `ffmpeg` first and `mpv --vo=image` second. A cached video thumbnail stays
   valid without reading the video again.
+- The video badge draws after the thumbnail image in the tile and stays visible
+  on top of it. A tile never hides the badge when a thumbnail arrives.
 - For non-video files, the cached thumbnail check trusts the aspect ratio only
   when it is known: the scanner read the dimensions from metadata. A cached
   1.0 counts as unknown because formats without a size reader (PNG, WebP, GIF,
@@ -138,8 +140,18 @@ Compatible JSON object. Keep unknown keys when writing.
   Changed files are read again and replace their row.
 - The default scan extracts JPEG GPS from the same header read that gets the
   date and dimensions, so the first map view usually reads no files again.
-- Android keeps the same GPS and duplicate signatures in memory for the
-  session; Linux persists them in `native_cache.db`.
+- Linux persists GPS points and duplicate signatures in `native_cache.db`.
+  Android persists GPS points in `native_cache.db`; Android duplicate
+  signatures stay in memory for the session.
+- Map loading is progressive. Valid cached GPS rows show their markers at
+  once. Only missing or stale files are read, in path order, in the
+  background. New markers are appended in small batches and new cache rows are
+  written in batches. A cold first scan must read each candidate photo once;
+  later opens read no photo files for GPS.
+- Map clustering uses precomputed normalized coordinates. The Linux map view
+  caches its cluster result until the points, center, zoom, or view size
+  changes. The Android map view loads visible tiles in parallel (up to 6 at
+  once) and caches decoded tiles in memory.
 
 ## 4. Scanning rules
 

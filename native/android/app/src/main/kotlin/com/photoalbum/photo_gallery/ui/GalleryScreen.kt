@@ -61,11 +61,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -95,6 +97,7 @@ import com.photoalbum.photo_gallery.ui.map.MapContent
 import com.photoalbum.photo_gallery.ui.settings.SettingsActions
 import com.photoalbum.photo_gallery.ui.settings.SettingsContent
 import com.photoalbum.photo_gallery.ui.grid.GridAnchor
+import com.photoalbum.photo_gallery.ui.grid.GridLayout
 import com.photoalbum.photo_gallery.ui.grid.GridRow
 import com.photoalbum.photo_gallery.ui.grid.JustifiedLayout
 import com.photoalbum.photo_gallery.ui.grid.SortField
@@ -818,7 +821,13 @@ internal fun GalleryContent(
                         onCollectionClick = actions.onOpenCollection,
                     )
                     state.sections.isEmpty() -> EmptyState(state)
-                    else -> GalleryGrid(state, thumbnails, actions)
+                    else -> key(
+                        state.tab,
+                        state.albumPath,
+                        state.collectionId,
+                        state.searchQuery,
+                        state.sortMode,
+                    ) { GalleryGrid(state, thumbnails, actions) }
                 }
             }
         }
@@ -1491,6 +1500,9 @@ private fun GalleryGrid(
         }
         val listState = rememberLazyListState()
         var pendingAnchor by remember { mutableStateOf<ZoomAnchor?>(null) }
+        val anchorRef = remember { arrayOfNulls<ZoomAnchor>(1) }
+        val restoringRef = remember { booleanArrayOf(false) }
+        val previousLayoutRef = remember { arrayOfNulls<GridLayout>(1) }
 
         val visiblePhotos by remember(layout, state.sections) {
             derivedStateOf {
@@ -1532,19 +1544,43 @@ private fun GalleryGrid(
             }
         }
 
-        LaunchedEffect(layout, state.sections) {
-            val anchor = pendingAnchor ?: return@LaunchedEffect
-            pendingAnchor = null
-            val target = GridAnchor.restoreTarget(layout, state.sections, anchor) ?: return@LaunchedEffect
-            listState.scrollToItem(target.entryIndex, (target.offsetDp * density.density).roundToInt())
-        }
-
         fun currentScrollDp(): Float {
             val info = listState.layoutInfo
             val item = info.visibleItemsInfo.firstOrNull() ?: return 0f
             if (item.index !in layout.entries.indices) return 0f
             return layout.entries[item.index].startDp +
                 (item.offset - info.viewportStartOffset) / density.density
+        }
+
+        LaunchedEffect(layout, state.sections) {
+            val previous = previousLayoutRef[0]
+            previousLayoutRef[0] = layout
+            val explicit = pendingAnchor
+            pendingAnchor = null
+            val anchor = explicit ?: if (previous != null && previous !== layout) anchorRef[0] else null
+            if (anchor != null) {
+                val target = GridAnchor.restoreTarget(layout, state.sections, anchor)
+                if (target != null) {
+                    restoringRef[0] = true
+                    try {
+                        listState.scrollToItem(
+                            target.entryIndex,
+                            (target.offsetDp * density.density).roundToInt(),
+                        )
+                    } finally {
+                        restoringRef[0] = false
+                        anchorRef[0] = GridAnchor.capture(layout, state.sections, currentScrollDp())
+                    }
+                }
+            }
+        }
+
+        LaunchedEffect(listState, layout, state.sections) {
+            snapshotFlow { currentScrollDp() }.collect { offset ->
+                if (!restoringRef[0]) {
+                    anchorRef[0] = GridAnchor.capture(layout, state.sections, offset)
+                }
+            }
         }
 
         Box(Modifier.fillMaxSize()) {

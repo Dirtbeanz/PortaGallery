@@ -413,12 +413,14 @@ private:
                 std::max(rectWidth / pixmap->width(), rectHeight / pixmap->height());
             const double targetWidth = pixmap->width() * scale;
             const double targetHeight = pixmap->height() * scale;
+            painter.save();
             painter.translate(rect.center());
             if (turns != 0)
                 painter.rotate(turns * 90.0);
             painter.drawPixmap(QRectF(-targetWidth / 2.0, -targetHeight / 2.0, targetWidth,
                                       targetHeight),
                                *pixmap, QRectF(pixmap->rect()));
+            painter.restore();
         }
         if (photo.isVideo) {
             const QRectF badge(rect.left() + 7.0, rect.bottom() - 23.0, 26.0, 16.0);

@@ -316,10 +316,42 @@ std::optional<ZoomAnchor> GridAnchor::capture(const GridLayout &layout,
         if (entry.rowIndex < rows.size() && !rows[entry.rowIndex].items.isEmpty())
             path = rows[entry.rowIndex].items.first().photo.path;
     }
-    const double fraction = entry.height <= 0.0
-                                ? 0.0
-                                : std::clamp((offset - entry.start) / entry.height, 0.0, 1.0);
-    return ZoomAnchor{path, fraction};
+    ZoomAnchor anchor;
+    anchor.path = path;
+    anchor.inHeader = entry.isHeader();
+    anchor.fallbackSectionIndex = entry.sectionIndex;
+    if (!anchor.inHeader && entry.sectionIndex < layout.rowsBySection.size()) {
+        const QVector<GridRow> &rows = layout.rowsBySection[entry.sectionIndex];
+        const int rowCount = std::clamp(entry.rowIndex, 0, int(rows.size()));
+        for (int r = 0; r < rowCount; ++r)
+            anchor.fallbackPhotoIndex += rows[r].items.size();
+    }
+    double anchorHeight = entry.height;
+    if (entry.rowIndex >= 0 && entry.sectionIndex < layout.rowsBySection.size()) {
+        const QVector<GridRow> &rows = layout.rowsBySection[entry.sectionIndex];
+        if (entry.rowIndex < rows.size())
+            anchorHeight = rows[entry.rowIndex].height;
+    }
+    anchor.fraction = anchorHeight <= 0.0
+                          ? 0.0
+                          : std::clamp((offset - entry.start) / anchorHeight, 0.0, 1.0);
+    bool afterAnchor = false;
+    for (int sectionIndex = entry.sectionIndex;
+         sectionIndex < sections.size() && anchor.fallbackPaths.size() < 32; ++sectionIndex) {
+        for (const PhotoItem &photo : sections[sectionIndex].photos) {
+            if (!afterAnchor) {
+                if (photo.path == path)
+                    afterAnchor = true;
+                continue;
+            }
+            if (photo.path == path)
+                continue;
+            anchor.fallbackPaths << photo.path;
+            if (anchor.fallbackPaths.size() >= 32)
+                break;
+        }
+    }
+    return anchor;
 }
 
 std::optional<double> GridAnchor::restoreOffset(const GridLayout &layout,
@@ -328,22 +360,60 @@ std::optional<double> GridAnchor::restoreOffset(const GridLayout &layout,
 {
     if (sections.isEmpty() || layout.rowsBySection.isEmpty())
         return std::nullopt;
-    const auto it = layout.entryByPhotoPath.constFind(anchor.path);
-    if (it == layout.entryByPhotoPath.cend())
-        return std::nullopt;
-    const int entryIndex = it.value();
-    if (entryIndex < 0 || entryIndex >= layout.entries.size())
-        return std::nullopt;
-    const TimelineEntry &entry = layout.entries[entryIndex];
-    if (entry.rowIndex < 0 || entry.sectionIndex < 0 ||
-        entry.sectionIndex >= layout.rowsBySection.size()) {
-        return std::nullopt;
+    const auto offsetFor = [&](const QString &path, double fraction,
+                               bool inHeader) -> std::optional<double> {
+        const auto it = layout.entryByPhotoPath.constFind(path);
+        if (it == layout.entryByPhotoPath.cend())
+            return std::nullopt;
+        const int entryIndex = it.value();
+        if (entryIndex < 0 || entryIndex >= layout.entries.size())
+            return std::nullopt;
+        const TimelineEntry &entry = layout.entries[entryIndex];
+        if (entry.rowIndex < 0 || entry.sectionIndex < 0 ||
+            entry.sectionIndex >= layout.rowsBySection.size()) {
+            return std::nullopt;
+        }
+        const QVector<GridRow> &rows = layout.rowsBySection[entry.sectionIndex];
+        if (entry.rowIndex >= rows.size())
+            return std::nullopt;
+        // capture() reads the layout 8 px below the scroll offset; remove it here.
+        if (inHeader) {
+            const double headerStart = entry.start - JustifiedLayout::HeaderHeight;
+            return headerStart + fraction * JustifiedLayout::HeaderHeight - 8.0;
+        }
+        return entry.start + fraction * rows[entry.rowIndex].height - 8.0;
+    };
+    if (const auto offset = offsetFor(anchor.path, anchor.fraction, anchor.inHeader))
+        return offset;
+    for (const QString &fallback : anchor.fallbackPaths) {
+        if (const auto offset = offsetFor(fallback, 0.0, false))
+            return offset;
     }
-    const QVector<GridRow> &rows = layout.rowsBySection[entry.sectionIndex];
-    if (entry.rowIndex >= rows.size())
-        return std::nullopt;
-    // capture() reads the layout 8 px below the scroll offset; remove it here.
-    return entry.start + anchor.fraction * rows[entry.rowIndex].height - 8.0;
+    if (anchor.fallbackSectionIndex >= 0) {
+        const int start = std::clamp(anchor.fallbackSectionIndex, 0, int(sections.size()) - 1);
+        int chosen = -1;
+        for (int i = start; i < sections.size(); ++i) {
+            if (!sections[i].photos.isEmpty()) {
+                chosen = i;
+                break;
+            }
+        }
+        if (chosen < 0) {
+            for (int i = start; i >= 0; --i) {
+                if (!sections[i].photos.isEmpty()) {
+                    chosen = i;
+                    break;
+                }
+            }
+        }
+        if (chosen >= 0) {
+            const QVector<PhotoItem> &photos = sections[chosen].photos;
+            const int photoIndex = std::clamp(anchor.fallbackPhotoIndex, 0, int(photos.size()) - 1);
+            if (const auto offset = offsetFor(photos[photoIndex].path, 0.0, false))
+                return offset;
+        }
+    }
+    return std::nullopt;
 }
 
 VisibleItemsPlanner::EntryRange VisibleItemsPlanner::visibleEntryRange(const GridLayout &layout,

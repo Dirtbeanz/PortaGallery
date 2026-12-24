@@ -13,6 +13,11 @@ QVector<MapCluster> build(const QVector<MapPhoto> &points, const GeoCoord &cente
         return clusters;
     const double radius = std::max(1.0, radiusPx);
     const double radiusSq = radius * radius;
+    const double z = MapProjection::clampZoom(zoom);
+    const double world = MapProjection::worldSize(z);
+    const ScreenPoint centerNorm = MapProjection::projectNormalized(center.lat, center.lon);
+    const double halfWidth = widthPx / 2.0;
+    const double halfHeight = heightPx / 2.0;
     QHash<quint64, QVector<int>> buckets;
     const auto cellKey = [](int cx, int cy) -> quint64 {
         return (quint64(quint32(cx)) << 32) | quint64(quint32(cy));
@@ -20,8 +25,8 @@ QVector<MapCluster> build(const QVector<MapPhoto> &points, const GeoCoord &cente
 
     for (int index = 0; index < points.size(); ++index) {
         const MapPhoto &point = points[index];
-        const ScreenPoint s = MapProjection::toScreen(
-            point.lat, point.lon, center, zoom, widthPx, heightPx);
+        const ScreenPoint s{(point.normalized.x - centerNorm.x) * world + halfWidth,
+                            (point.normalized.y - centerNorm.y) * world + halfHeight};
         if (s.x < -marginPx || s.x > widthPx + marginPx || s.y < -marginPx ||
             s.y > heightPx + marginPx) {
             continue;

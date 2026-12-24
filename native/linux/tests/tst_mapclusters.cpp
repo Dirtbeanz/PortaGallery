@@ -17,12 +17,10 @@ private slots:
 
 static MapPhoto makePhoto(const QString &name, double lat, double lon)
 {
-    MapPhoto point;
-    point.photo.path = QStringLiteral("/lib/%1").arg(name);
-    point.photo.name = name;
-    point.lat = lat;
-    point.lon = lon;
-    return point;
+    PhotoItem item;
+    item.path = QStringLiteral("/lib/%1").arg(name);
+    item.name = name;
+    return MapPhoto(item, lat, lon);
 }
 
 void TestMapClusters::nearbyPhotosGroupAtLowZoom()

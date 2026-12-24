@@ -38,7 +38,8 @@ Status note: [x] items are done on Android unless marked otherwise.
 - [x] ImageMagick / heif-thumbnailer fallback for formats Qt cannot decode (Linux)
 - [x] Top-center date indicator with 900 ms hide and active header highlight (Linux and Android)
 - [x] Zoom change keeps the anchored timeline region visible (Linux and Android)
-- [x] Video badge on tiles
+- [x] Delete/trash and zoom changes keep the timeline position; a deleted anchor falls back to the next photo (Linux and Android)
+- [x] Video badge on tiles, stays visible over video thumbnails
 - [x] Placeholders for missing thumbnails
 - [x] Widest zoom keeps all visible thumbnails in memory (Linux zoom-scaled cache)
 - [x] Album and collection List/Grid layout choices saved in config (Linux and Android)
@@ -77,7 +78,10 @@ Status note: [x] items are done on Android unless marked otherwise.
 
 - [x] Duplicate finder and cleanup
 - [x] Duplicate signatures cached by path, size, and modified time (Linux persistent, Android in memory)
-- [x] Map GPS cached by path, size, and modified time (Linux persistent, Android in memory)
+- [x] Map GPS cached by path, size, and modified time (Linux and Android persistent in `native_cache.db`)
+- [x] Map shows cached GPS points at once; missing files scan in path order with progressive markers and batched cache writes (Linux and Android)
+- [x] Map cluster projection is precomputed for large libraries (Linux and Android)
+- [x] Android map tiles load in parallel with a memory tile cache
 - [x] Import to album / root with date stamping
 - [x] Export/download with unique name
 - [x] Share (Android)
@@ -102,7 +106,8 @@ Started after Android reached parity. Engine is done and tested with CTest.
 - [x] Embedded EXIF thumbnail reader (JPEG)
 - [x] Thumbnail cache: FNV-1a key, 320 px, quality 70, embedded fast path, ratio check, atomic write
 - [x] Folder picker, background scan, thumbnail grid, 5 zoom levels, hidden toggle, rescan in the window
-- [x] `native_cache.db` sidecar for GPS points and duplicate signatures
+- [x] `native_cache.db` sidecar for GPS points and duplicate signatures (Android uses it for GPS)
+- [x] Linux map cluster cache and visible-tile thumbnail loading
 - [x] Video thumbnails with ffmpeg and mpv fallback, trusted-ratio cache validation, ImageMagick fallback
 - [x] Cached startup from SQLite with background rescan
 - [x] Viewer: previous/next, zoom and pan, keyboard shortcuts, JPEG EXIF info panel, rotation, favorite, trash with confirm

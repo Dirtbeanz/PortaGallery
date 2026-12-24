@@ -51,6 +51,7 @@ class GalleryViewModelTest {
         app = ApplicationProvider.getApplicationContext()
         File(app.filesDir, AppFiles.CONFIG_FILE).delete()
         File(app.filesDir, AppFiles.DATABASE_FILE).delete()
+        File(app.filesDir, AppFiles.NATIVE_CACHE_FILE).delete()
         File(app.filesDir, AppFiles.THUMBNAILS_DIR).deleteRecursively()
         libDir = Files.createTempDirectory("viewmodel-lib").toFile()
     }
@@ -1150,6 +1151,37 @@ class GalleryViewModelTest {
             setOf("a.jpg", "a_copy.jpg"),
             vm.state.value.duplicateGroups.single().map { it.name }.toSet(),
         )
+    }
+
+    @Test
+    fun mapPointsPersistInNativeCacheAcrossRestart() {
+        writeLibraryFiles()
+        val dir = File(libDir, "2024")
+        val gpsFile = File(dir, "gps.jpg")
+        gpsFile.writeBytes(TestFixtures.jpegWithMetadata(lat = 48.8566, lon = 2.3522))
+        configure()
+        val first = createViewModel()
+        loadLibrary(first)
+        first.loadMapPoints()
+        waitUntil { !first.state.value.mapScanning && first.state.value.mapPoints.size == 1 }
+        assertEquals(48.8566, first.state.value.mapPoints.single().lat, 0.01)
+        assertTrue(File(app.filesDir, AppFiles.NATIVE_CACHE_FILE).isFile)
+
+        // Destroy the view model and break the photo bytes without changing size
+        // or modified time. A fresh file read would lose the GPS point.
+        store?.clear()
+        val size = gpsFile.length().toInt()
+        val modified = gpsFile.lastModified()
+        gpsFile.writeBytes(ByteArray(size) { 0 })
+        gpsFile.setLastModified(modified)
+
+        val second = createViewModel()
+        loadLibrary(second)
+        second.loadMapPoints()
+        waitUntil { !second.state.value.mapScanning && second.state.value.mapPoints.size == 1 }
+        assertEquals("gps.jpg", second.state.value.mapPoints.single().photo.name)
+        assertEquals(48.8566, second.state.value.mapPoints.single().lat, 0.01)
+        assertEquals(2.3522, second.state.value.mapPoints.single().lon, 0.01)
     }
 
     @Test

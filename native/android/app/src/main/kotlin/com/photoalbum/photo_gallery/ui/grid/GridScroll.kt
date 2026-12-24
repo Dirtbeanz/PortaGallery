@@ -29,7 +29,17 @@ object DateIndicator {
     }
 }
 
-data class ZoomAnchor(val path: String, val fraction: Float)
+data class ZoomAnchor(
+    val path: String,
+    val fraction: Float,
+    /** Photos after the anchor in timeline order, used when the anchor is gone. */
+    val fallbackPaths: List<String> = emptyList(),
+    /** True when the viewport top lies in the section header above the row. */
+    val inHeader: Boolean = false,
+    /** Last-resort position when the anchor and fallback photos are all gone. */
+    val fallbackSectionIndex: Int = -1,
+    val fallbackPhotoIndex: Int = 0,
+)
 
 data class ScrollTarget(val entryIndex: Int, val offsetDp: Float)
 
@@ -59,12 +69,48 @@ object GridAnchor {
         } else {
             section.photos.first().path
         }
-        val fraction = if (entry.heightDp <= 0f) {
+        val inHeader = entry.rowIndex < 0
+        val rowHeight = if (!inHeader) {
+            layout.rowsBySection.getOrNull(entry.sectionIndex)
+                ?.getOrNull(entry.rowIndex)?.heightDp
+        } else {
+            null
+        }
+        val anchorHeight = rowHeight ?: entry.heightDp
+        val fraction = if (anchorHeight <= 0f) {
             0f
         } else {
-            ((offset - entry.startDp) / entry.heightDp).coerceIn(0f, 1f)
+            ((offset - entry.startDp) / anchorHeight).coerceIn(0f, 1f)
         }
-        return ZoomAnchor(path, fraction)
+        val fallbackPhotoIndex = if (!inHeader) {
+            layout.rowsBySection.getOrNull(entry.sectionIndex)
+                ?.take(entry.rowIndex.coerceAtLeast(0))
+                ?.sumOf { it.items.size } ?: 0
+        } else {
+            0
+        }
+        val fallbacks = ArrayList<String>(32)
+        var afterAnchor = false
+        for (sectionIndex in entry.sectionIndex until sections.size) {
+            for (photo in sections[sectionIndex].photos) {
+                if (!afterAnchor) {
+                    if (photo.path == path) afterAnchor = true
+                    continue
+                }
+                if (photo.path == path) continue
+                fallbacks.add(photo.path)
+                if (fallbacks.size >= 32) break
+            }
+            if (fallbacks.size >= 32) break
+        }
+        return ZoomAnchor(
+            path = path,
+            fraction = fraction,
+            fallbackPaths = fallbacks,
+            inHeader = inHeader,
+            fallbackSectionIndex = entry.sectionIndex,
+            fallbackPhotoIndex = fallbackPhotoIndex,
+        )
     }
 
     /** Scroll offset for the anchored photo in a new layout, or null if gone. */
@@ -73,17 +119,54 @@ object GridAnchor {
         sections: List<DateSection>,
         anchor: ZoomAnchor,
     ): Float? {
-        for (sectionIndex in sections.indices) {
-            val rows = layout.rowsBySection.getOrNull(sectionIndex) ?: continue
-            var rowOffset = layout.sectionStartsDp.getOrElse(sectionIndex) { 0f } +
-                JustifiedLayout.HEADER_HEIGHT_DP
-            for (row in rows) {
-                for (item in row.items) {
-                    if (item.photo.path == anchor.path) {
-                        return rowOffset + anchor.fraction * row.heightDp
+        if (sections.isEmpty() || layout.entries.isEmpty()) return null
+        fun offsetFor(path: String, fraction: Float, inHeader: Boolean): Float? {
+            for (sectionIndex in sections.indices) {
+                val rows = layout.rowsBySection.getOrNull(sectionIndex) ?: continue
+                var rowOffset = layout.sectionStartsDp.getOrElse(sectionIndex) { 0f } +
+                    JustifiedLayout.HEADER_HEIGHT_DP
+                for (row in rows) {
+                    for (item in row.items) {
+                        if (item.photo.path == path) {
+                            // capture() reads 8 dp below the scroll offset; remove it here.
+                            return if (inHeader) {
+                                val headerStart = layout.sectionStartsDp.getOrElse(sectionIndex) { 0f }
+                                headerStart + fraction * JustifiedLayout.HEADER_HEIGHT_DP - 8f
+                            } else {
+                                rowOffset + fraction * row.heightDp - 8f
+                            }
+                        }
+                    }
+                    rowOffset += row.heightDp + JustifiedLayout.SPACING_DP
+                }
+            }
+            return null
+        }
+        offsetFor(anchor.path, anchor.fraction, anchor.inHeader)?.let { return it }
+        for (fallback in anchor.fallbackPaths) {
+            offsetFor(fallback, 0f, false)?.let { return it }
+        }
+        if (anchor.fallbackSectionIndex >= 0) {
+            val start = anchor.fallbackSectionIndex.coerceIn(0, sections.lastIndex)
+            var chosen = -1
+            for (i in start until sections.size) {
+                if (sections[i].photos.isNotEmpty()) {
+                    chosen = i
+                    break
+                }
+            }
+            if (chosen < 0) {
+                for (i in start downTo 0) {
+                    if (sections[i].photos.isNotEmpty()) {
+                        chosen = i
+                        break
                     }
                 }
-                rowOffset += row.heightDp + JustifiedLayout.SPACING_DP
+            }
+            if (chosen >= 0) {
+                val photos = sections[chosen].photos
+                val photo = photos[anchor.fallbackPhotoIndex.coerceIn(0, photos.lastIndex)]
+                offsetFor(photo.path, 0f, false)?.let { return it }
             }
         }
         return null

@@ -191,6 +191,7 @@ private:
     QSet<QString> m_duplicateSelected;
     SortMode m_sortMode;
     QMap<QString, int> m_rotations;
+    std::optional<ZoomAnchor> m_pendingGridAnchor;
     int m_gridGroupLevel = -1;
     bool m_duplicateScanning = false;
     bool m_driveMissing = false;

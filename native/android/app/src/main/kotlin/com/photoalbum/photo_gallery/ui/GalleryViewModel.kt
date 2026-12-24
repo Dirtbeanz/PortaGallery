@@ -11,6 +11,8 @@ import androidx.lifecycle.viewModelScope
 import com.photoalbum.photo_gallery.AppFiles
 import com.photoalbum.photo_gallery.data.ConfigStore
 import com.photoalbum.photo_gallery.data.GalleryConfig
+import com.photoalbum.photo_gallery.data.cache.NativeCache
+import com.photoalbum.photo_gallery.data.cache.NativeCacheEntry
 import com.photoalbum.photo_gallery.data.db.CachedPhotoEntry
 import com.photoalbum.photo_gallery.data.db.GalleryDatabase
 import com.photoalbum.photo_gallery.data.db.PhotoNote
@@ -42,12 +44,15 @@ import com.photoalbum.photo_gallery.ui.library.Album
 import com.photoalbum.photo_gallery.ui.library.AlbumBuilder
 import com.photoalbum.photo_gallery.ui.library.GalleryTab
 import com.photoalbum.photo_gallery.ui.library.LibrarySearch
+import com.photoalbum.photo_gallery.ui.map.MapProjection
+import com.photoalbum.photo_gallery.ui.map.ScreenPoint
 import com.photoalbum.photo_gallery.ui.viewer.ViewerIndex
 import com.photoalbum.photo_gallery.ui.viewer.ViewerRotation
 import java.io.File
 import java.nio.file.Files
 import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -109,7 +114,9 @@ data class GalleryUiState(
 data class ViewerUiState(val photos: List<PhotoItem>, val index: Int)
 
 /** A photo with EXIF GPS location for the map screen. */
-data class MapPhoto(val photo: PhotoItem, val lat: Double, val lon: Double)
+data class MapPhoto(val photo: PhotoItem, val lat: Double, val lon: Double) {
+    val norm: ScreenPoint = MapProjection.projectNormalized(lat, lon)
+}
 
 private data class GpsCacheEntry(val sizeBytes: Long, val modifiedAtMs: Long, val point: GeoPoint?)
 private data class SignatureCacheEntry(val sizeBytes: Long, val modifiedAtMs: Long, val signature: String)
@@ -140,6 +147,11 @@ class GalleryViewModel @JvmOverloads constructor(
     private val cacheLock = Any()
     private val gpsCache = HashMap<String, GpsCacheEntry>()
     private val signatureCache = HashMap<String, SignatureCacheEntry>()
+    private val nativeCache = NativeCache(File(app.filesDir, AppFiles.NATIVE_CACHE_FILE))
+    private var mapJob: Job? = null
+
+    @Volatile
+    private var mapScanToken = 0
 
     val logPath: String?
         get() = diagnostics.logPath
@@ -1551,57 +1563,122 @@ class GalleryViewModel @JvmOverloads constructor(
 
     fun loadMapPoints() {
         val photos = _state.value.photos.filter { !it.isVideo && GpsReader.isCandidate(it.path) }
-        launchIo {
-            mainHandler.post {
-                _state.update {
-                    it.copy(
-                        mapScanning = true,
-                        mapPoints = emptyList(),
-                        mapScanned = 0,
-                        mapTotal = photos.size,
-                    )
-                }
+        val token = ++mapScanToken
+        mapJob?.cancel()
+        _state.update {
+            it.copy(
+                mapScanning = true,
+                mapPoints = emptyList(),
+                mapScanned = 0,
+                mapTotal = photos.size,
+            )
+        }
+        mapJob = viewModelScope.launch(Dispatchers.IO) {
+            val diskRows = try {
+                nativeCache.load("gps")
+            } catch (_: Exception) {
+                emptyMap()
             }
             val points = ArrayList<MapPhoto>()
-            var scanned = 0
-            val progressStep = maxOf(25, photos.size / 20)
+            val missing = ArrayList<PhotoItem>()
             for (photo in photos) {
-                val cached = synchronized(cacheLock) {
-                    gpsCache[photo.path]?.takeIf {
-                        it.sizeBytes == photo.sizeBytes && it.modifiedAtMs == photo.modifiedAtMs
-                    }
-                }
-                val geo = if (cached != null) {
-                    cached.point
+                val memory = synchronized(cacheLock) { gpsCache[photo.path] }
+                var geo: GeoPoint? = null
+                var known = false
+                if (memory != null && memory.sizeBytes == photo.sizeBytes &&
+                    memory.modifiedAtMs == photo.modifiedAtMs) {
+                    geo = memory.point
+                    known = true
                 } else {
-                    val read = GpsReader.read(File(photo.path))
-                    synchronized(cacheLock) {
-                        gpsCache[photo.path] = GpsCacheEntry(photo.sizeBytes, photo.modifiedAtMs, read)
+                    val row = diskRows[photo.path]
+                    if (row != null && row.sizeBytes == photo.sizeBytes &&
+                        row.modifiedAtMs == photo.modifiedAtMs) {
+                        geo = GpsReader.decode(row.value)
+                        known = true
+                        synchronized(cacheLock) {
+                            gpsCache[photo.path] = GpsCacheEntry(photo.sizeBytes, photo.modifiedAtMs, geo)
+                        }
                     }
-                    read
                 }
-                if (geo != null) points.add(MapPhoto(photo, geo.lat, geo.lon))
-                scanned++
-                if (scanned % progressStep == 0 || scanned == photos.size) {
-                    val snapshot = ArrayList(points)
-                    val done = scanned
-                    mainHandler.post { _state.update { it.copy(mapPoints = snapshot, mapScanned = done) } }
+                if (!known) {
+                    missing.add(photo)
+                } else if (geo != null) {
+                    points.add(MapPhoto(photo, geo.lat, geo.lon))
                 }
             }
+            val total = photos.size
+            val initialScanned = total - missing.size
             mainHandler.post {
+                if (token != mapScanToken) return@post
                 _state.update {
                     it.copy(
-                        mapPoints = points,
-                        mapScanning = false,
-                        mapScanned = photos.size,
-                        mapTotal = photos.size,
+                        mapPoints = ArrayList(points),
+                        mapScanned = initialScanned,
+                        mapTotal = total,
+                        mapScanning = missing.isNotEmpty(),
                     )
+                }
+            }
+            if (missing.isEmpty()) return@launch
+
+            // Read folders in path order so disk seeks stay low on slow storage.
+            val ordered = missing.sortedBy { it.path }
+            val pendingRows = ArrayList<Pair<String, NativeCacheEntry>>()
+            var scanned = initialScanned
+            var lastPublish = System.nanoTime()
+            for ((index, photo) in ordered.withIndex()) {
+                if (!isActive || token != mapScanToken) break
+                val geo = GpsReader.read(File(photo.path))
+                if (!isActive || token != mapScanToken) break
+                synchronized(cacheLock) {
+                    gpsCache[photo.path] = GpsCacheEntry(photo.sizeBytes, photo.modifiedAtMs, geo)
+                }
+                pendingRows.add(
+                    photo.path to NativeCacheEntry(
+                        photo.sizeBytes,
+                        photo.modifiedAtMs,
+                        GpsReader.encode(geo),
+                    ),
+                )
+                if (geo != null) points.add(MapPhoto(photo, geo.lat, geo.lon))
+                scanned++
+                val done = index == ordered.lastIndex
+                val now = System.nanoTime()
+                if (!isActive || token != mapScanToken) break
+                if (done || ordered.size <= 32 || pendingRows.size >= 256 ||
+                    (index + 1) % 64 == 0 || now - lastPublish >= 150_000_000L) {
+                    if (pendingRows.isNotEmpty()) {
+                        val rows = ArrayList(pendingRows)
+                        pendingRows.clear()
+                        try {
+                            nativeCache.putMany("gps", rows)
+                        } catch (_: Exception) {
+                        }
+                    }
+                    val snapshot = ArrayList(points)
+                    val scannedNow = scanned
+                    val doneNow = done
+                    mainHandler.post {
+                        if (token != mapScanToken) return@post
+                        _state.update {
+                            it.copy(
+                                mapPoints = snapshot,
+                                mapScanned = scannedNow,
+                                mapTotal = total,
+                                mapScanning = if (doneNow) false else it.mapScanning,
+                            )
+                        }
+                    }
+                    lastPublish = now
                 }
             }
         }
     }
 
     override fun onCleared() {
+        ++mapScanToken
+        mapJob?.cancel()
+        nativeCache.close()
         loader.close()
         database.close()
         super.onCleared()

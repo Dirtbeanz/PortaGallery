@@ -51,6 +51,11 @@ import com.photoalbum.photo_gallery.ui.GalleryUiState
 import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 internal object MapTestTags {
@@ -190,14 +195,20 @@ private fun MapViewport(
         }
         val bitmaps = remember { mutableStateMapOf<MapTile, ImageBitmap>() }
         LaunchedEffect(tiles) {
-            for (tile in tiles) {
-                if (bitmaps.containsKey(tile)) continue
-                val bitmap = try {
-                    tileLoader(tile.zoom, tile.x, tile.y)
-                } catch (_: Exception) {
-                    null
-                }
-                if (bitmap != null) bitmaps[tile] = bitmap
+            val pending = tiles.filter { !bitmaps.containsKey(it) }
+            if (pending.isEmpty()) return@LaunchedEffect
+            coroutineScope {
+                val gate = Semaphore(6)
+                pending.map { tile ->
+                    async {
+                        val bitmap = try {
+                            gate.withPermit { tileLoader(tile.zoom, tile.x, tile.y) }
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (bitmap != null) bitmaps[tile] = bitmap
+                    }
+                }.awaitAll()
             }
         }
 

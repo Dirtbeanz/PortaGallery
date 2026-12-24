@@ -38,13 +38,19 @@ double worldSize(double zoom)
     return kTileSize * std::pow(2.0, zoom);
 }
 
+ScreenPoint projectNormalized(double lat, double lon)
+{
+    const double x = (normalizeLon(lon) + 180.0) / 360.0;
+    const double rad = clampLat(lat) * kPi / 180.0;
+    const double y = (1.0 - std::log(std::tan(rad) + 1.0 / std::cos(rad)) / kPi) / 2.0;
+    return {x, y};
+}
+
 ScreenPoint project(double lat, double lon, double zoom)
 {
+    const ScreenPoint n = projectNormalized(lat, lon);
     const double size = worldSize(zoom);
-    const double x = (normalizeLon(lon) + 180.0) / 360.0 * size;
-    const double rad = clampLat(lat) * kPi / 180.0;
-    const double y = (1.0 - std::log(std::tan(rad) + 1.0 / std::cos(rad)) / kPi) / 2.0 * size;
-    return {x, y};
+    return {n.x * size, n.y * size};
 }
 
 GeoCoord unproject(const ScreenPoint &point, double zoom)
@@ -60,9 +66,10 @@ ScreenPoint toScreen(double lat, double lon, const GeoCoord &center, double zoom
                      double widthPx, double heightPx)
 {
     const double z = clampZoom(zoom);
-    const ScreenPoint c = project(center.lat, center.lon, z);
-    const ScreenPoint p = project(lat, lon, z);
-    return {p.x - c.x + widthPx / 2.0, p.y - c.y + heightPx / 2.0};
+    const double size = worldSize(z);
+    const ScreenPoint c = projectNormalized(center.lat, center.lon);
+    const ScreenPoint p = projectNormalized(lat, lon);
+    return {(p.x - c.x) * size + widthPx / 2.0, (p.y - c.y) * size + heightPx / 2.0};
 }
 
 GeoCoord pan(const GeoCoord &center, double dxPx, double dyPx, double zoom)

@@ -9,6 +9,7 @@ object AppFiles {
     const val DATA_DIR_NAME = "com.photoalbum.photo_gallery"
     const val CONFIG_FILE = "config.json"
     const val DATABASE_FILE = "photo_gallery.db"
+    const val NATIVE_CACHE_FILE = "native_cache.db"
     const val THUMBNAILS_DIR = "thumbnails"
     const val SCHEMA_VERSION = 9
 }

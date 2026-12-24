@@ -2,6 +2,7 @@
 #include "photogridview.h"
 
 #include <QApplication>
+#include <QColor>
 #include <QLabel>
 #include <QScrollBar>
 #include <QtTest>
@@ -17,6 +18,9 @@ private slots:
     void zoomChangeKeepsAnchorPhoto();
     void widestZoomKeepsAllVisibleThumbnails();
     void selectionApiReportsCountAndClears();
+    void videoBadgeStaysVisibleOverThumbnail();
+    void rebuildAfterDeleteKeepsScrollAndUsesFallback();
+    void zoomNearTimelineEndKeepsAnchorVisible();
 };
 
 static QVector<DateSection> makeSections(int count)
@@ -225,6 +229,162 @@ void TestPhotoGrid::selectionApiReportsCountAndClears()
     grid.clearSelection();
     QCOMPARE(grid.selectedCount(), 0);
     QVERIFY(grid.selectedPaths().isEmpty());
+}
+
+void TestPhotoGrid::videoBadgeStaysVisibleOverThumbnail()
+{
+    PhotoItem clip;
+    clip.path = QStringLiteral("/lib/clip.mp4");
+    clip.name = QStringLiteral("clip.mp4");
+    clip.sizeBytes = 100;
+    clip.modifiedAtMs = 1000;
+    clip.aspectRatio = 1.0;
+    clip.aspectRatioKnown = true;
+    clip.isVideo = true;
+    clip.dateTakenMs = 1700000000000LL;
+    DateSection section;
+    section.header = QStringLiteral("March 2024");
+    section.photos.push_back(clip);
+    const QVector<DateSection> sections = {section};
+
+    PhotoGridWidget grid;
+    grid.resize(600, 400);
+    grid.show();
+    QTest::qWait(30);
+    const double zoom = ZoomLevels::Default;
+    const double rowHeight = ZoomLevels::rowHeight(zoom, grid.width());
+    const GridLayout layout = JustifiedLayout::build(
+        sections, grid.width(), rowHeight, [](const PhotoItem &p) { return p.aspectRatio; });
+    QVERIFY(layout.entries.size() >= 2);
+    const TimelineEntry &rowEntry = layout.entries[1];
+    const GridItem &item = layout.rowsBySection[0][0].items.first();
+    const QRectF tile(JustifiedLayout::HPadding, rowEntry.start, item.width, rowEntry.height);
+
+    QPixmap blue(300, 200);
+    blue.fill(QColor(40, 90, 220));
+
+    PhotoItem still = clip;
+    still.isVideo = false;
+    DateSection stillSection = section;
+    stillSection.photos = {still};
+    grid.setContent({stillSection}, {}, std::nullopt, zoom);
+    grid.setThumbnail(still, blue);
+    QTest::qWait(50);
+    const QImage stillShot = grid.grab().toImage();
+
+    grid.setContent(sections, {}, std::nullopt, zoom);
+    grid.setThumbnail(clip, blue);
+    QTest::qWait(50);
+    const QImage videoShot = grid.grab().toImage();
+
+    // The badge sits in the lower-left corner of the tile, over the image.
+    const QRect badge(int(tile.left()) + 6, int(tile.bottom()) - 26, 32, 22);
+    int changed = 0;
+    for (int y = badge.top(); y <= badge.bottom(); ++y) {
+        for (int x = badge.left(); x <= badge.right(); ++x) {
+            if (!videoShot.rect().contains(x, y) || !stillShot.rect().contains(x, y))
+                continue;
+            const QColor a = stillShot.pixelColor(x, y);
+            const QColor b = videoShot.pixelColor(x, y);
+            if (qAbs(a.red() - b.red()) + qAbs(a.green() - b.green()) +
+                    qAbs(a.blue() - b.blue()) > 30) {
+                ++changed;
+            }
+        }
+    }
+    QVERIFY2(changed >= 40, qPrintable(QStringLiteral("changed=%1").arg(changed)));
+}
+
+void TestPhotoGrid::rebuildAfterDeleteKeepsScrollAndUsesFallback()
+{
+    PhotoGridWidget grid;
+    grid.resize(900, 600);
+    grid.show();
+    QTest::qWait(30);
+    QVector<PhotoItem> visible;
+    QObject::connect(&grid, &PhotoGridWidget::visiblePhotosChanged,
+                     [&](const QVector<PhotoItem> &photos) { visible = photos; });
+    const QVector<DateSection> sections = makeSections(20);
+    grid.setContent(sections, {}, std::nullopt, ZoomLevels::Default);
+    QTest::qWait(50);
+
+    QScrollBar *bar = grid.verticalScrollBar();
+    QVERIFY(bar->maximum() > 0);
+    bar->setValue(bar->maximum() / 2);
+    QTest::qWait(20);
+    const auto anchor = grid.captureAnchor();
+    QVERIFY(anchor.has_value());
+    QVERIFY(!anchor->fallbackPaths.isEmpty());
+    const int oldScroll = bar->value();
+    QVERIFY(oldScroll > 0);
+
+    // A rescan clears the grid first; MainWindow passes the saved anchor back.
+    grid.clear();
+    grid.setContent(sections, {}, anchor, ZoomLevels::Default);
+    QTest::qWait(50);
+    QVERIFY(grid.verticalScrollBar()->value() > 0);
+    const auto normal = grid.captureAnchor();
+    QVERIFY(normal.has_value());
+    QCOMPARE(normal->path, anchor->path);
+
+    // Delete the anchor photo and the first fallback, then rebuild as after a trash.
+    QVector<DateSection> updated = sections;
+    const QString firstFallback = anchor->fallbackPaths.first();
+    const QString secondFallback = anchor->fallbackPaths.size() > 1
+                                        ? anchor->fallbackPaths.at(1)
+                                        : QString();
+    for (DateSection &sec : updated) {
+        sec.photos.erase(
+            std::remove_if(sec.photos.begin(), sec.photos.end(), [&](const PhotoItem &p) {
+                return p.path == anchor->path || p.path == firstFallback ||
+                       (!secondFallback.isEmpty() && p.path == secondFallback);
+            }),
+            sec.photos.end());
+    }
+    grid.clear();
+    grid.setContent(updated, {}, anchor, ZoomLevels::Default);
+    QTest::qWait(50);
+    const QScrollBar *afterBar = grid.verticalScrollBar();
+    QVERIFY(afterBar->value() > 0);
+    const auto after = grid.captureAnchor();
+    QVERIFY(after.has_value());
+    QVERIFY(after->path != anchor->path);
+    QVERIFY(visible.size() > 0);
+    const QString expected = anchor->fallbackPaths.size() > 2 ? anchor->fallbackPaths.at(2)
+                                                              : anchor->fallbackPaths.last();
+    QVERIFY2(std::any_of(visible.begin(), visible.end(),
+                         [&](const PhotoItem &p) { return p.path == expected; }),
+             qPrintable(QStringLiteral("expected %1 near restored view").arg(expected)));
+}
+
+void TestPhotoGrid::zoomNearTimelineEndKeepsAnchorVisible()
+{
+    PhotoGridWidget grid;
+    grid.resize(900, 600);
+    grid.show();
+    QTest::qWait(30);
+    QVector<PhotoItem> visible;
+    QObject::connect(&grid, &PhotoGridWidget::visiblePhotosChanged,
+                     [&](const QVector<PhotoItem> &photos) { visible = photos; });
+    const QVector<DateSection> sections = makeSections(20);
+    grid.setContent(sections, {}, std::nullopt, ZoomLevels::Default);
+    QTest::qWait(50);
+    QScrollBar *bar = grid.verticalScrollBar();
+    QVERIFY(bar->maximum() > 0);
+    bar->setValue(bar->maximum());
+    QTest::qWait(20);
+
+    for (int zoom : {ZoomLevels::Min, ZoomLevels::Max, ZoomLevels::Default, ZoomLevels::Min}) {
+        const auto before = grid.captureAnchor();
+        QVERIFY(before.has_value());
+        grid.setZoomLevel(zoom);
+        QTest::qWait(50);
+        const auto after = grid.captureAnchor();
+        QVERIFY(after.has_value());
+        QVERIFY2(std::any_of(visible.begin(), visible.end(),
+                             [&](const PhotoItem &p) { return p.path == before->path; }),
+                 qPrintable(QStringLiteral("zoom %1 lost %2").arg(zoom).arg(before->path)));
+    }
 }
 
 QTEST_MAIN(TestPhotoGrid)

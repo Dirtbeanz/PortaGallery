@@ -33,6 +33,11 @@ object MapClusters {
         if (points.isEmpty()) return emptyList()
         val radius = radiusPx.coerceAtLeast(1.0)
         val radiusSq = radius * radius
+        val z = MapProjection.clampZoom(zoom)
+        val world = MapProjection.worldSize(z)
+        val centerNorm = MapProjection.projectNormalized(center.lat, center.lon)
+        val halfWidth = widthPx / 2.0
+        val halfHeight = heightPx / 2.0
         val buckets = HashMap<Long, MutableList<Int>>()
         // Indexed by cluster index (not by photo index).
         val leaderScreens = ArrayList<ScreenPoint>()
@@ -42,8 +47,9 @@ object MapClusters {
             (cx.toLong() shl 32) xor (cy.toLong() and 0xffffffffL)
 
         for ((index, point) in points.withIndex()) {
-            val s = MapProjection.toScreen(
-                point.lat, point.lon, center, zoom, widthPx, heightPx,
+            val s = ScreenPoint(
+                (point.norm.x - centerNorm.x) * world + halfWidth,
+                (point.norm.y - centerNorm.y) * world + halfHeight,
             )
             if (s.x < -marginPx || s.x > widthPx + marginPx ||
                 s.y < -marginPx || s.y > heightPx + marginPx

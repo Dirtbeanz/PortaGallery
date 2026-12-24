@@ -10,6 +10,16 @@ struct MapPhoto {
     PhotoItem photo;
     double lat = 0.0;
     double lon = 0.0;
+    ScreenPoint normalized; ///< Precomputed Web Mercator position in the unit square.
+
+    MapPhoto() = default;
+    MapPhoto(const PhotoItem &item, double latitude, double longitude)
+        : photo(item),
+          lat(latitude),
+          lon(longitude),
+          normalized(MapProjection::projectNormalized(latitude, longitude))
+    {
+    }
 };
 
 /** Nearby photos that share one map marker. The first photo is the leader. */

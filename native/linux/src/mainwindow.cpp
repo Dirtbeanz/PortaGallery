@@ -25,6 +25,7 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -58,6 +59,7 @@
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <algorithm>
 #include <functional>
 
 namespace {
@@ -674,6 +676,7 @@ void MainWindow::chooseLibrary()
     }
     m_diagnostics.log(QStringLiteral("LIBRARY path=%1").arg(dir));
     m_driveMisses = 0;
+    m_pendingGridAnchor.reset();
     setDriveMissing(false);
     rescan();
     refreshSettings();
@@ -750,6 +753,7 @@ void MainWindow::rescan()
         return;
     }
     setDriveMissing(false);
+    m_pendingGridAnchor = m_grid ? m_grid->captureAnchor() : std::nullopt;
     m_generation = std::make_shared<std::atomic_bool>(true);
     m_thumbPool.clear();
     m_grid->clear();
@@ -968,6 +972,7 @@ void MainWindow::updateSelectionActions()
 
 void MainWindow::returnToAlbums()
 {
+    m_pendingGridAnchor.reset();
     m_gridMode = GridMode::All;
     m_albumPath.clear();
     m_pages->setCurrentIndex(1);
@@ -986,7 +991,10 @@ void MainWindow::showGrid(const QVector<DateSection> &sections)
     m_displayed.clear();
     for (const DateSection &section : sections)
         m_displayed += section.photos;
-    const auto anchor = m_grid->captureAnchor();
+    std::optional<ZoomAnchor> anchor = m_pendingGridAnchor;
+    m_pendingGridAnchor.reset();
+    if (!anchor)
+        anchor = m_grid->captureAnchor();
     m_grid->setContent(sections, m_rotations, anchor, m_zoom->value());
     updateStatus();
 }
@@ -998,6 +1006,7 @@ void MainWindow::onVisiblePhotosChanged(const QVector<PhotoItem> &photos)
 
 void MainWindow::onTabChanged(int index)
 {
+    m_pendingGridAnchor.reset();
     if (index == 0) {
         m_gridMode = GridMode::All;
         m_albumPath.clear();
@@ -1051,6 +1060,7 @@ void MainWindow::onCollectionActivated(QListWidgetItem *item)
 
 void MainWindow::openAlbum(const QString &path)
 {
+    m_pendingGridAnchor.reset();
     m_gridMode = GridMode::Album;
     m_albumPath = path;
     m_collectionId = -1;
@@ -1062,6 +1072,7 @@ void MainWindow::openAlbum(const QString &path)
 
 void MainWindow::openCollection(qint64 id, const QString &name)
 {
+    m_pendingGridAnchor.reset();
     m_gridMode = GridMode::Collection;
     m_collectionId = id;
     m_collectionName = name;
@@ -2232,7 +2243,6 @@ void MainWindow::scanMap()
     m_mapView->setVisible(false);
     m_mapEmpty->setVisible(false);
     m_mapRescanButton->setEnabled(false);
-    m_mapStatus->setText(QStringLiteral("Scanning photos for location..."));
 
     QVector<PhotoItem> candidates;
     for (const PhotoItem &item : m_items) {
@@ -2242,56 +2252,113 @@ void MainWindow::scanMap()
     const QString gpsKind = QStringLiteral("gps");
     const QHash<QString, NativeCacheEntry> cached =
         m_nativeCache.isOpen() ? m_nativeCache.load(gpsKind) : QHash<QString, NativeCacheEntry>();
+
+    // Paint the cached points at once. Only files with no valid cache row need a read.
+    QVector<MapPhoto> cachedPoints;
+    cachedPoints.reserve(candidates.size());
+    QVector<PhotoItem> missing;
+    for (const PhotoItem &item : candidates) {
+        const auto it = cached.constFind(item.path);
+        if (it != cached.cend() && it->sizeBytes == item.sizeBytes &&
+            it->modifiedAt == item.modifiedAtMs) {
+            const auto geo = Gps::decode(it->value);
+            if (geo)
+                cachedPoints.push_back(MapPhoto(item, geo->lat, geo->lon));
+        } else {
+            missing.push_back(item);
+        }
+    }
+    // Read folders in path order so disk seeks stay low on hard drives.
+    std::sort(missing.begin(), missing.end(), [](const PhotoItem &a, const PhotoItem &b) {
+        return a.path < b.path;
+    });
+
+    const auto locationLabel = [](int count) {
+        return count == 1 ? QStringLiteral("1 photo with location data")
+                          : QStringLiteral("%1 photos with location data").arg(count);
+    };
+    if (!cachedPoints.isEmpty()) {
+        m_mapView->setPoints(cachedPoints);
+        m_mapView->setVisible(true);
+        m_mapStatus->setText(locationLabel(cachedPoints.size()));
+    }
+    if (missing.isEmpty()) {
+        m_mapRescanButton->setEnabled(true);
+        m_mapEmpty->setVisible(cachedPoints.isEmpty());
+        m_mapStatus->setText(cachedPoints.isEmpty() ? QString() : locationLabel(cachedPoints.size()));
+        return;
+    }
+
+    const int totalMissing = int(missing.size());
+    const int knownLocations = int(cachedPoints.size());
+    const int knownScanned = int(candidates.size()) - totalMissing;
+    m_mapStatus->setText(
+        QStringLiteral("Scanning %1 photos for location...").arg(totalMissing));
     QPointer<MainWindow> self(this);
-    m_workPool.start(new LambdaRunnable([self, generation, candidates, cached, gpsKind] {
-        QVector<MapPhoto> points;
-        auto store = std::make_shared<QVector<QPair<QString, NativeCacheEntry>>>();
-        const int total = int(candidates.size());
-        const int step = qMax(1, total / 20);
+    m_workPool.start(new LambdaRunnable([self, generation, missing, gpsKind, totalMissing,
+                                         knownLocations, knownScanned] {
+        auto batchPoints = std::make_shared<QVector<MapPhoto>>();
+        auto batchRows = std::make_shared<QVector<QPair<QString, NativeCacheEntry>>>();
+        int found = knownLocations;
         int scanned = 0;
-        for (const PhotoItem &item : candidates) {
+        QElapsedTimer elapsed;
+        elapsed.start();
+        const auto flush = [&](bool done) {
+            auto points = batchPoints;
+            auto rows = batchRows;
+            batchPoints = std::make_shared<QVector<MapPhoto>>();
+            batchRows = std::make_shared<QVector<QPair<QString, NativeCacheEntry>>>();
+            const int scannedNow = scanned;
+            const int foundNow = found;
+            QMetaObject::invokeMethod(self, [self, generation, points, rows, gpsKind, done,
+                                             scannedNow, foundNow, totalMissing, knownScanned] {
+                if (!self || !generation->load())
+                    return;
+                if (self->m_nativeCache.isOpen() && !rows->isEmpty())
+                    self->m_nativeCache.putMany(gpsKind, *rows);
+                if (!points->isEmpty()) {
+                    self->m_mapView->setVisible(true);
+                    self->m_mapView->appendPoints(*points);
+                }
+                self->m_mapEmpty->setVisible(false);
+                if (done) {
+                    self->m_mapRescanButton->setEnabled(true);
+                    self->m_mapEmpty->setVisible(foundNow == 0);
+                    self->m_mapStatus->setText(
+                        foundNow == 0
+                            ? QString()
+                            : (foundNow == 1
+                                   ? QStringLiteral("1 photo with location data")
+                                   : QStringLiteral("%1 photos with location data").arg(foundNow)));
+                } else {
+                    self->m_mapStatus->setText(
+                        QStringLiteral("Scanning photos for location... %1 / %2")
+                            .arg(scannedNow + knownScanned)
+                            .arg(totalMissing + knownScanned));
+                }
+            }, Qt::QueuedConnection);
+        };
+        for (int i = 0; i < totalMissing; ++i) {
             if (!generation->load())
                 return;
-            std::optional<GeoPoint> geo;
-            const auto it = cached.constFind(item.path);
-            if (it != cached.cend() && it->sizeBytes == item.sizeBytes &&
-                it->modifiedAt == item.modifiedAtMs) {
-                geo = Gps::decode(it->value);
-            } else {
-                geo = Gps::read(item.path);
-                NativeCacheEntry entry;
-                entry.sizeBytes = item.sizeBytes;
-                entry.modifiedAt = item.modifiedAtMs;
-                entry.value = Gps::encode(geo);
-                store->push_back({item.path, entry});
+            const PhotoItem &item = missing[i];
+            const auto geo = Gps::read(item.path);
+            NativeCacheEntry entry;
+            entry.sizeBytes = item.sizeBytes;
+            entry.modifiedAt = item.modifiedAtMs;
+            entry.value = Gps::encode(geo);
+            batchRows->push_back({item.path, entry});
+            if (geo) {
+                batchPoints->push_back(MapPhoto(item, geo->lat, geo->lon));
+                found++;
             }
-            if (geo)
-                points.push_back({item, geo->lat, geo->lon});
             scanned++;
-            if (scanned < total && scanned % step == 0) {
-                QMetaObject::invokeMethod(self, [self, generation, scanned, total] {
-                    if (!self || !generation->load() || self->m_mapRescanButton->isEnabled())
-                        return;
-                    self->m_mapStatus->setText(
-                        QStringLiteral("Scanning photos for location... %1 / %2").arg(scanned).arg(total));
-                }, Qt::QueuedConnection);
+            const bool done = i + 1 == totalMissing;
+            if (done || batchRows->size() >= 64 || elapsed.elapsed() >= 100) {
+                flush(done);
+                elapsed.restart();
             }
         }
-        QMetaObject::invokeMethod(self, [self, generation, points, store, gpsKind] {
-            if (!self || !generation->load())
-                return;
-            if (self->m_nativeCache.isOpen() && !store->isEmpty())
-                self->m_nativeCache.putMany(gpsKind, *store);
-            self->m_mapRescanButton->setEnabled(true);
-            self->m_mapView->setPoints(points);
-            self->m_mapView->setVisible(!points.isEmpty());
-            self->m_mapEmpty->setVisible(points.isEmpty());
-            self->m_mapStatus->setText(
-                points.isEmpty()
-                    ? QString()
-                    : (points.size() == 1 ? QStringLiteral("1 photo with location data")
-                                          : QStringLiteral("%1 photos with location data").arg(points.size())));
-        }, Qt::QueuedConnection);
     }));
 }
 

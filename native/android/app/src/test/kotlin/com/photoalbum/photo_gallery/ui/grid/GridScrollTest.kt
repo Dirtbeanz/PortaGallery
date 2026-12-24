@@ -2,6 +2,7 @@ package com.photoalbum.photo_gallery.ui.grid
 
 import com.photoalbum.photo_gallery.data.model.PhotoItem
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -122,9 +123,78 @@ class GridScrollTest {
         val wider = JustifiedLayout.build(secs, 800f, 100f) { it.aspectRatio }
         assertEquals(1, wider.rowsBySection[0].size) // all 7 fit in one row
         val restored = GridAnchor.restoreOffset(wider, secs, anchor)!!
-        assertEquals(wider.sectionStartsDp[0] + 46f + anchor.fraction * 100f, restored, 0.01f)
+        assertEquals(wider.sectionStartsDp[0] + 46f + anchor.fraction * 100f - 8f, restored, 0.01f)
         val target = GridAnchor.restoreTarget(wider, secs, anchor)!!
         assertEquals(1, target.entryIndex) // the single row entry after the header
-        assertEquals(anchor.fraction * 100f, target.offsetDp, 0.01f)
+        assertEquals(anchor.fraction * 100f - 8f, target.offsetDp, 0.01f)
+    }
+
+    @Test
+    fun anchorFallsBackToNextPhotoWhenAnchorIsDeleted() {
+        val secs = sections(5, photosPerSection = 2)
+        val layout = JustifiedLayout.build(secs, 400f, 100f) { it.aspectRatio }
+        val anchor = GridAnchor.capture(layout, secs, layout.sectionStartsDp[1] + 46f + 20f)!!
+        assertEquals("/fixture/1-0.jpg", anchor.path)
+        assertEquals("/fixture/1-1.jpg", anchor.fallbackPaths.first())
+
+        // Delete only the anchor. Restore must land on the next photo in the row.
+        val withoutAnchor = secs.map { sec ->
+            sec.copy(photos = sec.photos.filterNot { it.path == anchor.path })
+        }
+        val newLayout = JustifiedLayout.build(withoutAnchor, 400f, 100f) { it.aspectRatio }
+        val restored = GridAnchor.restoreOffset(newLayout, withoutAnchor, anchor)
+        assertTrue(restored != null)
+        assertEquals(newLayout.sectionStartsDp[1] + 46f - 8f, restored!!, 0.01f)
+
+        // Delete the anchor and its first fallback. The next surviving photo is used.
+        val withoutTwo = withoutAnchor.map { sec ->
+            sec.copy(photos = sec.photos.filterNot { it.path == "/fixture/1-1.jpg" })
+        }
+        val laterLayout = JustifiedLayout.build(withoutTwo, 400f, 100f) { it.aspectRatio }
+        val laterRestored = GridAnchor.restoreOffset(laterLayout, withoutTwo, anchor)
+        assertTrue(laterRestored != null)
+        assertEquals(laterLayout.sectionStartsDp[2] + 46f - 8f, laterRestored!!, 0.01f)
+        assertEquals(2, DateIndicator.activeSectionIndex(laterLayout, laterRestored, 0f))
+    }
+
+    @Test
+    fun anchorRoundTripsAtTopHeaderAndRowWhenZooming() {
+        val secs = sections(5)
+        val layout = JustifiedLayout.build(secs, 400f, 100f) { it.aspectRatio }
+        val top = GridAnchor.capture(layout, secs, 0f)!!
+        assertTrue(top.inHeader)
+        assertEquals("/fixture/0-0.jpg", top.path)
+        assertEquals(0f, GridAnchor.restoreOffset(layout, secs, top)!!, 0.01f)
+
+        val header = GridAnchor.capture(layout, secs, 20f)!!
+        assertTrue(header.inHeader)
+        assertEquals(20f, GridAnchor.restoreOffset(layout, secs, header)!!, 0.01f)
+        val zoomed = JustifiedLayout.build(secs, 400f, 200f) { it.aspectRatio }
+        assertEquals(20f, GridAnchor.restoreOffset(zoomed, secs, header)!!, 0.01f)
+
+        val row = GridAnchor.capture(layout, secs, 60f)!!
+        assertFalse(row.inHeader)
+        assertEquals(60f, GridAnchor.restoreOffset(layout, secs, row)!!, 0.01f)
+        // Row 0 starts at 46 and is 100 high; 8 below scroll 60 is 22 px into it.
+        val expectedZoom = 46f + 0.22f * 200f - 8f
+        assertEquals(expectedZoom, GridAnchor.restoreOffset(zoomed, secs, row)!!, 0.01f)
+    }
+
+    @Test
+    fun anchorLargeDeleteUsesSectionPhotoFallback() {
+        val secs = listOf(DateSection("Day 0", List(100) { i -> photo("p$i.jpg") }))
+        val layout = JustifiedLayout.build(secs, 800f, 100f) { it.aspectRatio }
+        // 7 square tiles per row. Row 2 starts at 46 + 2 * 102 = 250.
+        val anchor = GridAnchor.capture(layout, secs, 250f + 30f)!!
+        assertEquals("/fixture/p14.jpg", anchor.path)
+        assertEquals(14, anchor.fallbackPhotoIndex)
+        assertEquals(32, anchor.fallbackPaths.size)
+        val removed = secs.map { sec ->
+            sec.copy(photos = sec.photos.filterIndexed { index, _ -> index !in 14..46 })
+        }
+        val rebuilt = JustifiedLayout.build(removed, 800f, 100f) { it.aspectRatio }
+        val restored = GridAnchor.restoreOffset(rebuilt, removed, anchor)!!
+        // 14 photos remain before the deleted block, so row 2 still holds its successor.
+        assertEquals(46f + 2f * 102f - 8f, restored, 0.01f)
     }
 }
